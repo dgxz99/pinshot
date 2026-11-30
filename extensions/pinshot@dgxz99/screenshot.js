@@ -7,8 +7,9 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {CANCEL_ACTION} from './actionIcons.js';
+import {runPinshotAsync} from './coreRunner.js';
 import {CANCELLED_REGION, RegionSelector} from './regionSelector.js';
-import {clipRectToBounds, dedupeSnapTargets} from './selectionGeometry.js';
+import {clipRectToBounds, dedupeSnapTargets, panelRectsFromWorkArea} from './selectionGeometry.js';
 import {OUTPUT_ACTIONS, parseSelectionShortcut, SELECTION_ACTIONS} from './selectionShortcuts.js';
 
 Gio._promisify(Gio.OutputStream.prototype, 'splice_async');
@@ -27,10 +28,10 @@ const CAPTURABLE_WINDOW_TYPES = new Set([
     Meta.WindowType.SPLASHSCREEN,
 ]);
 
-/** 按真实 Z 轴从顶到底收集当前工作区可见窗口及显示器矩形，供截图悬停自动吸附 */
+/** 按真实 Z 轴从顶到底分别收集当前工作区可见窗口及显示器矩形，供截图悬停自动吸附 */
 function collectWindowSnapTargets(stageWidth, stageHeight) {
     const bounds = {left: 0, top: 0, right: stageWidth, bottom: stageHeight};
-    const candidates = [];
+    const windows = [];
 
     const visibleWindows = [];
     for (const actor of global.get_window_actors()) {
@@ -53,19 +54,37 @@ function collectWindowSnapTargets(stageWidth, stageHeight) {
         const frame = win.get_frame_rect();
         const clipped = clipRectToBounds([frame.x, frame.y, frame.width, frame.height], bounds);
         if (clipped) {
-            candidates.push(clipped);
+            windows.push(clipped);
         }
     }
 
-    // 指针停在空白桌面或顶栏时自动回退吸附所在显示器整屏
-    for (const monitor of Main.layoutManager.monitors) {
+    // 分别收集系统顶栏/面板（由 monitor 与 workArea 差集精确得出）及显示器整屏
+    const panels = [];
+    const monitors = [];
+    for (let i = 0; i < Main.layoutManager.monitors.length; i += 1) {
+        const monitor = Main.layoutManager.monitors[i];
+        const workArea = Main.layoutManager.getWorkAreaForMonitor(monitor.index ?? i);
+        for (const panel of panelRectsFromWorkArea(monitor, workArea)) {
+            const clippedPanel = clipRectToBounds(panel, bounds);
+            if (clippedPanel) {
+                panels.push(clippedPanel);
+            }
+        }
         const clipped = clipRectToBounds([monitor.x, monitor.y, monitor.width, monitor.height], bounds);
         if (clipped) {
-            candidates.push(clipped);
+            monitors.push(clipped);
         }
     }
 
-    return dedupeSnapTargets(candidates);
+    const appWindows = dedupeSnapTargets(windows);
+    const panelTargets = dedupeSnapTargets(panels);
+    // 将系统顶栏/面板排在应用窗口之后、显示器整屏之前：全屏应用盖住顶栏时仍优先窗口，
+    // 平时悬停顶部导航栏可直接单独选中顶栏，滚轮/Tab 再切到全屏
+    return {
+        appWindows,
+        windowTargets: dedupeSnapTargets([...appWindows, ...panelTargets]),
+        monitorTargets: dedupeSnapTargets(monitors),
+    };
 }
 
 /** 避免在系统截图或录屏已经打开时叠加 Pinshot 框选 */
@@ -117,7 +136,11 @@ export class PinshotScreenshot {
         if (Main.sessionMode.isLocked) {
             return CANCELLED;
         }
-        const session = {selector: null, cancellable: new Gio.Cancellable()};
+        const session = {
+            selector: null,
+            cancellable: new Gio.Cancellable(),
+            detectCancellable: new Gio.Cancellable(),
+        };
         this._session = session;
         try {
             session.watch = Gio.bus_watch_name_on_connection(connection, owner, Gio.BusNameWatcherFlags.NONE,
@@ -130,16 +153,23 @@ export class PinshotScreenshot {
             });
 
             const [width, height] = global.stage.get_size();
-            const snapTargets = collectWindowSnapTargets(width, height);
+            const {appWindows, windowTargets, monitorTargets} = collectWindowSnapTargets(width, height);
             const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
             if (session.cancellable.is_cancelled() || nativeScreenshotActive()) {
                 return CANCELLED;
             }
             session.selector = new RegionSelector({x: 0, y: 0, width, height}, {
                 name: 'pinshot-screenshot-selector', background: content, actions,
-                defaultAction: defaultAction ?? 'confirm', snapTargets,
+                defaultAction: defaultAction ?? 'confirm', windowTargets, monitorTargets,
             });
+            // 零延迟先打开窗口级框选，同时后台异步仅对应用窗口跑视觉子区域检测并无缝合入悬停候选栈
+            if (appWindows.length > 0) {
+                this._enrichSubRegionsAsync(
+                    session, content.get_texture(), scale, width, height, appWindows
+                );
+            }
             const selection = await session.selector.select();
+            session.detectCancellable.cancel();
             session.selector = null;
             if (!selection || session.cancellable.is_cancelled()) {
                 return CANCELLED;
@@ -182,7 +212,11 @@ export class PinshotScreenshot {
         if (!monitor) {
             throw new Error('无法定位当前显示器');
         }
-        const session = {selector: null, cancellable: new Gio.Cancellable()};
+        const session = {
+            selector: null,
+            cancellable: new Gio.Cancellable(),
+            detectCancellable: new Gio.Cancellable(),
+        };
         this._session = session;
         try {
             session.watch = Gio.bus_watch_name_on_connection(connection, owner, Gio.BusNameWatcherFlags.NONE,
@@ -248,7 +282,53 @@ export class PinshotScreenshot {
         await stream.splice_async(input, Gio.OutputStreamSpliceFlags.CLOSE_SOURCE, GLib.PRIORITY_DEFAULT, cancellable);
     }
 
+    /** 异步导出冻结画面并调用 Rust 视觉子区域检测；失败或取消时静默回退到窗口级吸附 */
+    async _enrichSubRegionsAsync(session, texture, scale, stageWidth, stageHeight, windowTargets) {
+        const tmpName = `pinshot-detect-${GLib.get_monotonic_time()}-${Math.floor(Math.random() * 100000)}.png`;
+        const tmpPath = GLib.build_filenamev([GLib.get_tmp_dir(), tmpName]);
+        const tmpFile = Gio.File.new_for_path(tmpPath);
+        try {
+            const outStream = tmpFile.replace(null, false, Gio.FileCreateFlags.PRIVATE, session.detectCancellable);
+            try {
+                await Shell.Screenshot.composite_to_stream(
+                    texture, 0, 0, texture.get_width(), texture.get_height(),
+                    scale, null, 0, 0, 1, outStream
+                );
+            } finally {
+                outStream.close(null);
+            }
+            if (session.detectCancellable.is_cancelled() || !session.selector) {
+                return;
+            }
+            const result = await runPinshotAsync([
+                'internal', 'detect-regions', tmpPath,
+                '--stage-width', String(Math.round(stageWidth)),
+                '--stage-height', String(Math.round(stageHeight)),
+                '--windows', JSON.stringify(windowTargets),
+            ], session.detectCancellable);
+            if (!result.ok || session.detectCancellable.is_cancelled() || !session.selector) {
+                return;
+            }
+            const payload = JSON.parse(result.stdout);
+            if (!Array.isArray(payload?.windows)) {
+                return;
+            }
+            const subRegionsByWindow = payload.windows.map(item =>
+                Array.isArray(item?.regions) ? item.regions : []);
+            session.selector?.setWindowSubRegions(subRegionsByWindow);
+        } catch (_err) {
+            // 取消或检测异常时静默保留原生窗口级吸附，不干扰正常截图
+        } finally {
+            try {
+                GLib.unlink(tmpPath);
+            } catch (_err) {
+                // 忽略临时文件已被清理的情况
+            }
+        }
+    }
+
     _cancel(session) {
+        session.detectCancellable?.cancel();
         session.cancellable.cancel();
         session.selector?.close();
     }

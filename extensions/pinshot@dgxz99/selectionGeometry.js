@@ -50,6 +50,36 @@ export function clipRectToBounds([x, y, width, height], {left, top, right, botto
     return [x1, y1, w, h];
 }
 
+/**
+ * 根据显示器整屏与 GNOME 工作区（workArea）的差集推导系统顶栏 / 底部面板 / 侧边 Dock 矩形，
+ * 兼容默认 GNOME Top Bar、Dash-to-Panel、Dash-to-Dock 等各类扩展面板。
+ */
+export function panelRectsFromWorkArea(monitor, workArea, minEdge = 8) {
+    if (!monitor || !workArea) {
+        return [];
+    }
+    const panels = [];
+    const topH = workArea.y - monitor.y;
+    if (topH >= minEdge) {
+        panels.push([monitor.x, monitor.y, monitor.width, topH]);
+    }
+    const bottomY = workArea.y + workArea.height;
+    const bottomH = (monitor.y + monitor.height) - bottomY;
+    if (bottomH >= minEdge) {
+        panels.push([monitor.x, bottomY, monitor.width, bottomH]);
+    }
+    const leftW = workArea.x - monitor.x;
+    if (leftW >= minEdge) {
+        panels.push([monitor.x, workArea.y, leftW, workArea.height]);
+    }
+    const rightX = workArea.x + workArea.width;
+    const rightW = (monitor.x + monitor.width) - rightX;
+    if (rightW >= minEdge) {
+        panels.push([rightX, workArea.y, rightW, workArea.height]);
+    }
+    return panels;
+}
+
 /** 保持从顶到底的叠放顺序，剔除完全重合的候选矩形（例如全屏窗口与显示器矩形重合） */
 export function dedupeSnapTargets(targets) {
     const seen = new Set();
@@ -78,6 +108,72 @@ export function snapTargetAt(point, targets) {
         }
     }
     return null;
+}
+
+export function sameRect(a, b) {
+    if (a === b) {
+        return true;
+    }
+    if (!a || !b) {
+        return false;
+    }
+    return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+}
+
+function rectsNearlyEqual(a, b, tol = 4) {
+    return Math.abs(a[0] - b[0]) <= tol &&
+        Math.abs(a[1] - b[1]) <= tol &&
+        Math.abs((a[0] + a[2]) - (b[0] + b[2])) <= tol &&
+        Math.abs((a[1] + a[3]) - (b[1] + b[3])) <= tol;
+}
+
+/**
+ * 返回指针位置按「由细到粗」排列的嵌套吸附候选栈：
+ * [最内层子区域, ..., 所属父面板, 最顶层可见窗口, 当前显示器]
+ *
+ * 仅纳入最顶层命中窗口自身的子区域，防止被遮挡下层窗口的子区域穿透。
+ */
+export function snapStackAt(point, windowTargets, monitorTargets, subRegionsByWindow = null) {
+    const stack = [];
+    let topWindowIndex = -1;
+    for (let i = 0; i < (windowTargets?.length ?? 0); i += 1) {
+        if (containsPoint(windowTargets[i], point)) {
+            topWindowIndex = i;
+            break;
+        }
+    }
+
+    const exactAnchors = [];
+    if (topWindowIndex >= 0) {
+        exactAnchors.push(windowTargets[topWindowIndex]);
+    }
+    const monitor = snapTargetAt(point, monitorTargets);
+    if (monitor && !exactAnchors.some(anchor => rectsNearlyEqual(anchor, monitor, 2))) {
+        exactAnchors.push(monitor);
+    }
+
+    if (topWindowIndex >= 0 && Array.isArray(subRegionsByWindow?.[topWindowIndex])) {
+        const matchedSubs = subRegionsByWindow[topWindowIndex]
+            .filter(sub => sub && containsPoint(sub, point))
+            .sort((a, b) => (a[2] * a[3]) - (b[2] * b[3]));
+        for (const sub of matchedSubs) {
+            // 与精确窗口/屏幕外框几乎重合的视觉子区域跳过，改用 Mutter 原生精确外框
+            if (exactAnchors.some(anchor => rectsNearlyEqual(sub, anchor, 4))) {
+                continue;
+            }
+            if (!stack.some(existing => rectsNearlyEqual(existing, sub, 4))) {
+                stack.push(sub);
+            }
+        }
+    }
+
+    for (const anchor of exactAnchors) {
+        if (!stack.some(existing => sameRect(existing, anchor))) {
+            stack.push(anchor);
+        }
+    }
+
+    return stack;
 }
 
 /** 区分点击选窗口与拖动自由框选：微小抖动仍视为单击 */

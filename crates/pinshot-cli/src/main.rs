@@ -152,6 +152,20 @@ enum InternalCommands {
     },
     /// 下载默认离线 OCR 模型并通过桌面通知反馈进度
     DownloadOcrModels,
+    /// 分析冻结截图各可见窗口内部的视觉子区域，输出 JSON 矩形列表
+    DetectRegions {
+        /// 冻结截图 PNG 路径
+        image: std::path::PathBuf,
+        /// 逻辑画布宽度
+        #[arg(long)]
+        stage_width: u32,
+        /// 逻辑画布高度
+        #[arg(long)]
+        stage_height: u32,
+        /// 可见窗口矩形列表 JSON（`[[x,y,w,h], ...]`，从顶到底顺序）
+        #[arg(long)]
+        windows: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -741,6 +755,23 @@ fn handle_internal(action: InternalCommands) -> Result<()> {
         }
         InternalCommands::OcrPin { id, force } => cmd_internal_ocr_pin(&id, force),
         InternalCommands::DownloadOcrModels => cmd_internal_download_ocr_models(),
+        InternalCommands::DetectRegions {
+            image,
+            stage_width,
+            stage_height,
+            windows,
+        } => {
+            let parsed_windows: Vec<pinshot_core::region_detect::LogicalRect> =
+                serde_json::from_str(&windows).context("解析可见窗口矩形列表 JSON 失败")?;
+            let resp = pinshot_core::region_detect::detect_window_subregions_from_file(
+                &image,
+                stage_width,
+                stage_height,
+                &parsed_windows,
+            )?;
+            println!("{}", serde_json::to_string(&resp)?);
+            Ok(())
+        }
     }
 }
 

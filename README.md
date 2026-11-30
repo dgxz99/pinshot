@@ -22,7 +22,7 @@ Pin a screenshot, an image, or a copied snippet next to your work so you can ref
 
 | Feature | What it does |
 | --- | --- |
-| Region & fullscreen capture | Freeze the desktop with automatic window detection on hover (click to select a window or drag a custom region) and adjust with eight handles, or grab the active monitor fullscreen. Copy, save, pin in place, or annotate. |
+| Region & fullscreen capture | Freeze the desktop with automatic detection of windows, top bar/dock panels, and visual sub-regions on hover (click to select, scroll/`Tab` to switch layers, or drag a custom region) and adjust with eight handles, or grab the active monitor fullscreen. Copy, save, pin in place, or annotate. |
 | Desktop pins | Keep screenshots, clipboard images, and text/code cards on top (preserves IDE/browser rich-text colors and styles with snug auto-sized card width). Region screenshots pin 1:1 where you selected them; move, resize, change opacity, collapse, or let clicks pass through. |
 | Offline on-pin OCR | Automatically recognizes Chinese, English, and code text in the background on every pin. Hover over text to select and copy directly—no OCR button needed, 100% offline. |
 | Scrolling capture | Capture a page or scrollable panel vertically or horizontally. Extend either end of the chosen axis without repeating overlapping content. |
@@ -114,7 +114,7 @@ Trigger actions via global shortcuts, the GNOME top-bar icon, the Pinshot app la
 
 ### Capture, copy, or pin
 
-1. Press `Super+Shift+P`, drag out a region, and release. Move the selection by dragging inside it, or resize it with the handles.
+1. Press `Super+Shift+P` to freeze the screen: hover to auto-highlight windows, panels, or visual sub-regions (scroll or press `Tab` / `Shift+Tab` to cycle between sub-region, parent pane, window, and monitor), click to lock, or drag a custom region. Move the selection by dragging inside it, or resize it with the handles.
 2. The toolbar goes from left to right: **Scrolling capture → GIF → Annotate → Pin → Save → Cancel → Copy**. `Enter` copies only; `Esc` or right-click cancels. Save exports a PNG without changing the clipboard. Pin keeps the selection in place at 1:1 size and copies it. Use `pinshot capture-pin` if you want `Enter` to pin instead.
 3. For fullscreen capture of the active monitor, use the top-bar menu, `pinshot capture-fullscreen`, or bind a shortcut in preferences. It flashes the monitor briefly, copies the PNG to the clipboard, and respects auto-save and notification settings.
 4. In the selection, `Ctrl+C` copies, `P` pins, and `E` opens Satty. These three bindings are configurable independently of global shortcuts: for example, set `Ctrl+T` to pin the current selection without changing what `Ctrl+T` does outside it. In Satty, `Enter` saves and copies the annotated capture; `Esc` leaves the clipboard unchanged.

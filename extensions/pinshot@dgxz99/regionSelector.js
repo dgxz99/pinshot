@@ -6,7 +6,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {createActionButton} from './actionIcons.js';
 import {actionMenuPosition, containsPoint, handleAt, handlesFor, isClickGesture, moveRegion, regionBetween,
-    resizeRegion, sizeBadgePosition, snapTargetAt, toolbarMonitor, toolbarPosition} from './selectionGeometry.js';
+    resizeRegion, sameRect, sizeBadgePosition, snapStackAt, toolbarMonitor, toolbarPosition} from './selectionGeometry.js';
 
 const HANDLE_SIZE = 8;
 const HANDLE_RADIUS = 7;
@@ -30,7 +30,7 @@ export const CANCELLED_REGION = [0, 0, 0, 0];
 /** 保留可调整的选区，只有确认或取消才结束模态并归还输入 */
 export class RegionSelector {
     constructor(area, {name, bounds, minEdge = 8, hint = null, background = null, actions, defaultAction,
-        snapTargets = []}) {
+        windowTargets = [], monitorTargets = [], snapTargets = []}) {
         this._area = area;
         this._name = name;
         this._bounds = bounds ?? {left: 0, top: 0, right: area.width, bottom: area.height};
@@ -39,12 +39,37 @@ export class RegionSelector {
         this._background = background;
         this._actions = actions;
         this._defaultAction = defaultAction;
-        this._snapTargets = snapTargets;
+        this._windowTargets = windowTargets;
+        this._monitorTargets = windowTargets.length > 0 || monitorTargets.length > 0 ? monitorTargets : snapTargets;
+        this._subRegionsByWindow = null;
         this._rect = null;
+        this._hoverStack = [];
+        this._hoverDepth = 0;
         this._hoverRect = null;
+        this._lastPoint = null;
+        this._smoothScrollAcc = 0;
         this._drag = null;
         this._actionMenu = null;
         this._grab = null;
+    }
+
+    /** 后台视觉检测完成后无缝合入各窗口内部子区域；若仍处于悬停态则立即刷新高亮 */
+    setWindowSubRegions(subRegionsByWindow) {
+        this._subRegionsByWindow = subRegionsByWindow;
+        if (!this._layer || this._rect || this._drag) {
+            return;
+        }
+        const point = this._lastPoint ?? this._currentPointerPoint();
+        this._refreshHoverAt(point, {preserveDepth: false});
+    }
+
+    _hasSnapTargets() {
+        return this._windowTargets.length > 0 || this._monitorTargets.length > 0;
+    }
+
+    _currentPointerPoint() {
+        const [px, py] = global.get_pointer();
+        return [Math.round(px - this._area.x), Math.round(py - this._area.y)];
     }
 
     select() {
@@ -77,11 +102,12 @@ export class RegionSelector {
         }
         this._toolbar = this._createToolbar();
         this._layer.add_child(this._toolbar);
-        if (this._snapTargets.length > 0) {
-            const [px, py] = global.get_pointer();
-            this._hoverRect = snapTargetAt([Math.round(px - x), Math.round(py - y)], this._snapTargets);
+        if (this._hasSnapTargets()) {
+            this._lastPoint = this._currentPointerPoint();
+            this._refreshHoverAt(this._lastPoint, {preserveDepth: false});
+        } else {
+            this._draw(null, {showHandles: false});
         }
-        this._draw(this._hoverRect, {showHandles: false});
         Main.layoutManager.uiGroup.add_child(this._layer);
         this._grab = Main.pushModal(this._layer, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
         if (this._grab.is_revoked()) {
@@ -200,6 +226,8 @@ export class RegionSelector {
         }
         if (type === Clutter.EventType.KEY_PRESS) {
             this._onKey(event);
+        } else if (type === Clutter.EventType.SCROLL) {
+            this._onScroll(event);
         } else if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_SECONDARY) {
             this.close();
         } else if (isPointerEvent(type)) {
@@ -214,10 +242,53 @@ export class RegionSelector {
         return Clutter.EVENT_STOP;
     }
 
+    _onScroll(event) {
+        if (this._rect || this._drag || this._hoverStack.length <= 1) {
+            return;
+        }
+        const dir = event.get_scroll_direction();
+        let step = 0;
+        if (dir === Clutter.ScrollDirection.UP) {
+            step = 1;
+            this._smoothScrollAcc = 0;
+        } else if (dir === Clutter.ScrollDirection.DOWN) {
+            step = -1;
+            this._smoothScrollAcc = 0;
+        } else if (dir === Clutter.ScrollDirection.SMOOTH) {
+            const [, dy] = event.get_scroll_delta();
+            if (!Number.isFinite(dy) || dy === 0) {
+                return;
+            }
+            this._smoothScrollAcc += dy;
+            if (Math.abs(this._smoothScrollAcc) < 0.35) {
+                return;
+            }
+            step = this._smoothScrollAcc < 0 ? 1 : -1;
+            this._smoothScrollAcc = 0;
+        } else {
+            return;
+        }
+        const nextDepth = Math.min(Math.max(0, this._hoverDepth + step), this._hoverStack.length - 1);
+        if (nextDepth !== this._hoverDepth) {
+            this._hoverDepth = nextDepth;
+            this._hoverRect = this._hoverStack[this._hoverDepth] ?? null;
+            this._draw(this._hoverRect, {showHandles: false});
+        }
+    }
+
     _onKey(event) {
         const key = event.get_key_symbol();
         if (key === Clutter.KEY_Escape) {
             this.close();
+            return;
+        }
+        if (!this._rect && !this._drag && this._hoverStack.length > 1 &&
+            (key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab)) {
+            const step = key === Clutter.KEY_ISO_Left_Tab ? -1 : 1;
+            const len = this._hoverStack.length;
+            this._hoverDepth = (this._hoverDepth + step + len) % len;
+            this._hoverRect = this._hoverStack[this._hoverDepth] ?? null;
+            this._draw(this._hoverRect, {showHandles: false});
             return;
         }
         const activeRect = this._rect ?? this._hoverRect;
@@ -249,6 +320,7 @@ export class RegionSelector {
     _onPointer(type, event) {
         if (type === Clutter.EventType.MOTION) {
             const point = this._pointAt(event);
+            this._lastPoint = point;
             if (this._drag) {
                 if (!this._drag.operation && !this._drag.moved) {
                     if (isClickGesture(this._drag.origin, point)) {
@@ -262,23 +334,39 @@ export class RegionSelector {
                 this._updateCursor(point);
             }
         } else if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_PRIMARY) {
-            this._startDrag(this._pointAt(event));
+            const point = this._pointAt(event);
+            this._lastPoint = point;
+            this._startDrag(point);
         } else if (this._drag && type === Clutter.EventType.BUTTON_RELEASE &&
             event.get_button() === Clutter.BUTTON_PRIMARY) {
-            this._endDrag(this._pointAt(event));
+            const point = this._pointAt(event);
+            this._lastPoint = point;
+            this._endDrag(point);
         }
     }
 
     _updateHover(point) {
-        if (this._rect || this._snapTargets.length === 0) {
+        if (this._rect || !this._hasSnapTargets()) {
             return;
         }
-        const nextHover = snapTargetAt(point, this._snapTargets);
-        if (nextHover === this._hoverRect) {
-            return;
+        this._refreshHoverAt(point, {preserveDepth: true});
+    }
+
+    _refreshHoverAt(point, {preserveDepth}) {
+        const nextStack = snapStackAt(point, this._windowTargets, this._monitorTargets, this._subRegionsByWindow);
+        const finestChanged = !sameRect(nextStack[0] ?? null, this._hoverStack[0] ?? null);
+        this._hoverStack = nextStack;
+        if (!preserveDepth || finestChanged) {
+            this._hoverDepth = 0;
+            this._smoothScrollAcc = 0;
+        } else if (this._hoverDepth >= nextStack.length) {
+            this._hoverDepth = Math.max(0, nextStack.length - 1);
         }
-        this._hoverRect = nextHover;
-        this._draw(this._hoverRect, {showHandles: false});
+        const nextHover = nextStack[this._hoverDepth] ?? null;
+        if (!sameRect(nextHover, this._hoverRect) || !preserveDepth) {
+            this._hoverRect = nextHover;
+            this._draw(this._hoverRect, {showHandles: false});
+        }
     }
 
     _pointAt(event) {
@@ -350,11 +438,15 @@ export class RegionSelector {
             this._hint.text = '区域太小，请重新拖动 · Esc 取消';
         }
         if (this._rect) {
+            this._hoverStack = [];
+            this._hoverDepth = 0;
             this._draw(this._rect, {showHandles: true});
             this._showToolbar();
+        } else if (this._hasSnapTargets()) {
+            this._refreshHoverAt(point, {preserveDepth: false});
         } else {
-            this._hoverRect = this._snapTargets.length > 0 ? snapTargetAt(point, this._snapTargets) : null;
-            this._draw(this._hoverRect, {showHandles: false});
+            this._hoverRect = null;
+            this._draw(null, {showHandles: false});
         }
         this._updateCursor(point);
     }
@@ -384,7 +476,9 @@ export class RegionSelector {
         }
         if (this._sizeBadge) {
             if (this._outline.visible) {
-                this._sizeBadge.text = `${Math.round(width)} × ${Math.round(height)}`;
+                const isHoverMulti = !this._rect && !this._drag && this._hoverStack.length > 1;
+                const layerHint = isHoverMulti ? ` · ${this._hoverDepth + 1}/${this._hoverStack.length}` : '';
+                this._sizeBadge.text = `${Math.round(width)} × ${Math.round(height)}${layerHint}`;
                 this._sizeBadge.show();
                 const [, bw] = this._sizeBadge.get_preferred_width(-1);
                 const [, bh] = this._sizeBadge.get_preferred_height(bw);

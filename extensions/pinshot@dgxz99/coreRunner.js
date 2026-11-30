@@ -25,16 +25,17 @@ function resolvePinshotBinary() {
 /**
  * 异步执行 pinshot 子命令并返回标准输出，绝不阻塞 GNOME Shell 主循环
  */
-export async function runPinshotAsync(args) {
+export async function runPinshotAsync(args, cancellable = null) {
     const bin = resolvePinshotBinary();
     const argv = [bin, ...args];
+    let proc = null;
 
     try {
-        const proc = Gio.Subprocess.new(
+        proc = Gio.Subprocess.new(
             argv,
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
         );
-        const [stdout, stderr] = await proc.communicate_utf8_async(null, null);
+        const [stdout, stderr] = await proc.communicate_utf8_async(null, cancellable);
         const ok = proc.get_successful();
         return {
             ok,
@@ -42,6 +43,14 @@ export async function runPinshotAsync(args) {
             stderr: stderr ?? '',
         };
     } catch (err) {
+        if (cancellable?.is_cancelled()) {
+            proc?.force_exit();
+            return {
+                ok: false,
+                stdout: '',
+                stderr: 'cancelled',
+            };
+        }
         console.error(`[pinshot] 启动子进程失败 (${argv.join(' ')}): ${err}`);
         return {
             ok: false,

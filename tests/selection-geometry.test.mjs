@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {actionMenuPosition, clipRectToBounds, dedupeSnapTargets, handleAt, handlesFor,
-    initialRegionOnMonitor, isClickGesture, moveRegion, regionBetween, resizeRegion,
-    sizeBadgePosition, snapTargetAt, toolbarMonitor, toolbarPosition} from '../extensions/pinshot@dgxz99/selectionGeometry.js';
+    initialRegionOnMonitor, isClickGesture, moveRegion, panelRectsFromWorkArea, regionBetween, resizeRegion,
+    sizeBadgePosition, snapStackAt, snapTargetAt, toolbarMonitor, toolbarPosition} from '../extensions/pinshot@dgxz99/selectionGeometry.js';
 
 const bounds = {left: 10, top: 20, right: 300, bottom: 200};
 const region = [50, 60, 100, 80];
@@ -104,4 +104,72 @@ test('size badge sits above top-left when room permits and flips inside near top
     const monitorBounds = {left: 1024, top: 200, right: 2304, bottom: 1000};
     assert.deepEqual(sizeBadgePosition([1200, 350, 400, 300], [84, 22], monitorBounds), [1200, 322]);
     assert.deepEqual(sizeBadgePosition([1024, 200, 1280, 800], [84, 22], monitorBounds), [1030, 206]);
+});
+
+test('snapStackAt orders finest subregion to monitor and blocks lower-window subregions', () => {
+    const topWindow = [200, 100, 1000, 700];
+    const bottomWindow = [0, 0, 1600, 900];
+    const monitor = [0, 0, 1920, 1080];
+    const subRegionsByWindow = [
+        [
+            [200, 160, 1000, 640], // parent content pane
+            [440, 260, 520, 180],  // inner code card
+            [201, 101, 999, 699],  // near-duplicate of topWindow -> should drop in favor of exact topWindow
+        ],
+        [
+            [300, 200, 400, 300],  // belongs to occluded bottomWindow -> must NOT appear when hovering topWindow
+        ],
+    ];
+
+    // 悬停在顶层窗口内的代码块上：卡片 → 父面板 → 顶层窗口 → 显示器
+    assert.deepEqual(
+        snapStackAt([500, 320], [topWindow, bottomWindow], [monitor], subRegionsByWindow),
+        [
+            [440, 260, 520, 180],
+            [200, 160, 1000, 640],
+            topWindow,
+            monitor,
+        ]
+    );
+
+    // 悬停在顶层窗口标题栏（无卡片但有窗口）：顶层窗口 → 显示器
+    assert.deepEqual(
+        snapStackAt([250, 120], [topWindow, bottomWindow], [monitor], subRegionsByWindow),
+        [topWindow, monitor]
+    );
+
+    // 悬停在底层窗口未被遮挡区域：底层窗口 → 显示器
+    assert.deepEqual(
+        snapStackAt([50, 50], [topWindow, bottomWindow], [monitor], subRegionsByWindow),
+        [bottomWindow, monitor]
+    );
+
+    // 悬停在空白桌面：仅显示器
+    assert.deepEqual(
+        snapStackAt([1800, 950], [topWindow, bottomWindow], [monitor], subRegionsByWindow),
+        [monitor]
+    );
+});
+
+test('panelRectsFromWorkArea extracts top bar and dock strips for standalone hover capture', () => {
+    const monitor = {x: 0, y: 0, width: 2048, height: 1152};
+    const workArea = {x: 0, y: 40, width: 2048, height: 1112};
+    const panels = panelRectsFromWorkArea(monitor, workArea);
+    assert.deepEqual(panels, [[0, 0, 2048, 40]]);
+
+    // 悬停顶部导航栏时先命中 2048×40 导航栏，滚轮/Tab 可切到 2048×1152 全屏
+    const appWindow = [0, 40, 2048, 1112];
+    assert.deepEqual(
+        snapStackAt([800, 18], [appWindow, ...panels], [[0, 0, 2048, 1152]], [[]]),
+        [[0, 0, 2048, 40], [0, 0, 2048, 1152]]
+    );
+
+    // 同时存在顶栏 + 左侧 Dock 时均能分别提取
+    assert.deepEqual(
+        panelRectsFromWorkArea(
+            {x: 0, y: 0, width: 1920, height: 1080},
+            {x: 56, y: 32, width: 1864, height: 1048}
+        ),
+        [[0, 0, 1920, 32], [0, 32, 56, 1048]]
+    );
 });

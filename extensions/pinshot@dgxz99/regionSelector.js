@@ -5,8 +5,8 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {createActionButton} from './actionIcons.js';
-import {actionMenuPosition, containsPoint, handleAt, handlesFor, moveRegion, regionBetween, resizeRegion,
-    toolbarMonitor, toolbarPosition} from './selectionGeometry.js';
+import {actionMenuPosition, containsPoint, handleAt, handlesFor, isClickGesture, moveRegion, regionBetween,
+    resizeRegion, sizeBadgePosition, snapTargetAt, toolbarMonitor, toolbarPosition} from './selectionGeometry.js';
 
 const HANDLE_SIZE = 8;
 const HANDLE_RADIUS = 7;
@@ -29,7 +29,8 @@ export const CANCELLED_REGION = [0, 0, 0, 0];
 
 /** 保留可调整的选区，只有确认或取消才结束模态并归还输入 */
 export class RegionSelector {
-    constructor(area, {name, bounds, minEdge = 8, hint = null, background = null, actions, defaultAction}) {
+    constructor(area, {name, bounds, minEdge = 8, hint = null, background = null, actions, defaultAction,
+        snapTargets = []}) {
         this._area = area;
         this._name = name;
         this._bounds = bounds ?? {left: 0, top: 0, right: area.width, bottom: area.height};
@@ -38,7 +39,9 @@ export class RegionSelector {
         this._background = background;
         this._actions = actions;
         this._defaultAction = defaultAction;
+        this._snapTargets = snapTargets;
         this._rect = null;
+        this._hoverRect = null;
         this._drag = null;
         this._actionMenu = null;
         this._grab = null;
@@ -56,7 +59,12 @@ export class RegionSelector {
         this._handles = Array.from({length: 8}, () => new St.Widget({
             style_class: 'pinshot-selection-handle', width: HANDLE_SIZE, height: HANDLE_SIZE, visible: false,
         }));
-        for (const actor of [...this._shades, this._outline, ...this._handles]) {
+        this._sizeBadge = new St.Label({
+            style_class: 'pinshot-selection-size-badge',
+            reactive: false,
+            visible: false,
+        });
+        for (const actor of [...this._shades, this._outline, ...this._handles, this._sizeBadge]) {
             this._layer.add_child(actor);
         }
         if (this._hintPlacement) {
@@ -69,7 +77,11 @@ export class RegionSelector {
         }
         this._toolbar = this._createToolbar();
         this._layer.add_child(this._toolbar);
-        this._draw(null);
+        if (this._snapTargets.length > 0) {
+            const [px, py] = global.get_pointer();
+            this._hoverRect = snapTargetAt([Math.round(px - x), Math.round(py - y)], this._snapTargets);
+        }
+        this._draw(this._hoverRect, {showHandles: false});
         Main.layoutManager.uiGroup.add_child(this._layer);
         this._grab = Main.pushModal(this._layer, {actionMode: Shell.ActionMode.SYSTEM_MODAL});
         if (this._grab.is_revoked()) {
@@ -208,11 +220,13 @@ export class RegionSelector {
             this.close();
             return;
         }
-        if (!this._rect || this._drag) {
+        const activeRect = this._rect ?? this._hoverRect;
+        if (!activeRect || this._drag) {
             return;
         }
         const modifiers = event.get_state() & SHORTCUT_MODIFIERS;
         if (modifiers === 0 && (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter)) {
+            this._rect = activeRect;
             this._confirm(this._defaultAction);
             return;
         }
@@ -227,6 +241,7 @@ export class RegionSelector {
                 (shortcut.key.length === 1 ? shortcut.key === character : key === Clutter[`KEY_${shortcut.key}`]);
         });
         if (action) {
+            this._rect = activeRect;
             this._confirm(action.id);
         }
     }
@@ -235,8 +250,15 @@ export class RegionSelector {
         if (type === Clutter.EventType.MOTION) {
             const point = this._pointAt(event);
             if (this._drag) {
-                this._draw(this._dragRegion(point));
+                if (!this._drag.operation && !this._drag.moved) {
+                    if (isClickGesture(this._drag.origin, point)) {
+                        return;
+                    }
+                    this._drag.moved = true;
+                }
+                this._draw(this._dragRegion(point), {showHandles: false});
             } else {
+                this._updateHover(point);
                 this._updateCursor(point);
             }
         } else if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_PRIMARY) {
@@ -245,6 +267,18 @@ export class RegionSelector {
             event.get_button() === Clutter.BUTTON_PRIMARY) {
             this._endDrag(this._pointAt(event));
         }
+    }
+
+    _updateHover(point) {
+        if (this._rect || this._snapTargets.length === 0) {
+            return;
+        }
+        const nextHover = snapTargetAt(point, this._snapTargets);
+        if (nextHover === this._hoverRect) {
+            return;
+        }
+        this._hoverRect = nextHover;
+        this._draw(this._hoverRect, {showHandles: false});
     }
 
     _pointAt(event) {
@@ -282,10 +316,14 @@ export class RegionSelector {
         if (!operation && (x < left || x >= right || y < top || y >= bottom)) {
             return;
         }
+        const snapRect = !this._rect && !operation ? this._hoverRect : null;
         this._updateCursor(point);
-        this._drag = {origin: point, operation};
+        this._drag = {origin: point, operation, moved: Boolean(operation), snapRect};
         this._toolbar.hide();
-        this._draw(this._dragRegion(point));
+        // 悬停吸附状态下按下左键时暂保留窗口高亮，直到确认移动超过点击阈值才切到自由拉框，避免单击闪屏
+        if (!snapRect) {
+            this._draw(this._dragRegion(point), {showHandles: false});
+        }
     }
 
     _dragRegion(point) {
@@ -302,19 +340,26 @@ export class RegionSelector {
     }
 
     _endDrag(point) {
-        const rect = this._dragRegion(point);
+        const {operation, moved, snapRect} = this._drag;
+        const rect = !operation && !moved && snapRect ? snapRect : this._dragRegion(point);
         this._drag = null;
         if (rect[2] >= this._minEdge && rect[3] >= this._minEdge) {
             this._rect = rect;
+            this._hoverRect = null;
         } else if (this._hint) {
             this._hint.text = '区域太小，请重新拖动 · Esc 取消';
         }
-        this._draw(this._rect);
+        if (this._rect) {
+            this._draw(this._rect, {showHandles: true});
+            this._showToolbar();
+        } else {
+            this._hoverRect = this._snapTargets.length > 0 ? snapTargetAt(point, this._snapTargets) : null;
+            this._draw(this._hoverRect, {showHandles: false});
+        }
         this._updateCursor(point);
-        this._showToolbar();
     }
 
-    _draw(rect) {
+    _draw(rect, {showHandles = Boolean(rect && !this._drag)} = {}) {
         const [x, y, width, height] = rect ?? CANCELLED_REGION;
         const right = x + width;
         const bottom = y + height;
@@ -335,7 +380,27 @@ export class RegionSelector {
         for (const [index, [, , hx, hy]] of handlesFor(this._outline.visible ? rect : CANCELLED_REGION).entries()) {
             const handle = this._handles[index];
             handle.set_position(hx - HANDLE_SIZE / 2, hy - HANDLE_SIZE / 2);
-            handle.visible = Boolean(rect && !this._drag);
+            handle.visible = Boolean(this._outline.visible && showHandles);
+        }
+        if (this._sizeBadge) {
+            if (this._outline.visible) {
+                this._sizeBadge.text = `${Math.round(width)} × ${Math.round(height)}`;
+                this._sizeBadge.show();
+                const [, bw] = this._sizeBadge.get_preferred_width(-1);
+                const [, bh] = this._sizeBadge.get_preferred_height(bw);
+                const absolute = [x + this._area.x, y + this._area.y, width, height];
+                const monitor = toolbarMonitor(absolute, Main.layoutManager.monitors);
+                const badgeBounds = monitor ? {
+                    left: monitor.x - this._area.x,
+                    top: monitor.y - this._area.y,
+                    right: monitor.x + monitor.width - this._area.x,
+                    bottom: monitor.y + monitor.height - this._area.y,
+                } : this._bounds;
+                const [bx, by] = sizeBadgePosition([x, y, width, height], [bw, bh], badgeBounds);
+                this._sizeBadge.set_position(bx, by);
+            } else {
+                this._sizeBadge.hide();
+            }
         }
         if (this._hint) {
             this._hint.visible = !rect && !this._drag;

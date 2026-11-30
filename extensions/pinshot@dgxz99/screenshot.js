@@ -1,12 +1,14 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {CANCEL_ACTION} from './actionIcons.js';
 import {CANCELLED_REGION, RegionSelector} from './regionSelector.js';
+import {clipRectToBounds, dedupeSnapTargets} from './selectionGeometry.js';
 import {OUTPUT_ACTIONS, parseSelectionShortcut, SELECTION_ACTIONS} from './selectionShortcuts.js';
 
 Gio._promisify(Gio.OutputStream.prototype, 'splice_async');
@@ -17,6 +19,54 @@ const LONGSHOT_ACTIONS = [
     {id: 'longshot-horizontal', label: '横向长截图', icon: 'scrollshot-horizontal'},
 ];
 const CANCELLED = [0, '', CANCELLED_REGION];
+const CAPTURABLE_WINDOW_TYPES = new Set([
+    Meta.WindowType.NORMAL,
+    Meta.WindowType.DIALOG,
+    Meta.WindowType.MODAL_DIALOG,
+    Meta.WindowType.UTILITY,
+    Meta.WindowType.SPLASHSCREEN,
+]);
+
+/** 按真实 Z 轴从顶到底收集当前工作区可见窗口及显示器矩形，供截图悬停自动吸附 */
+function collectWindowSnapTargets(stageWidth, stageHeight) {
+    const bounds = {left: 0, top: 0, right: stageWidth, bottom: stageHeight};
+    const candidates = [];
+
+    const visibleWindows = [];
+    for (const actor of global.get_window_actors()) {
+        if (!actor.visible) {
+            continue;
+        }
+        const win = actor.meta_window;
+        if (!win || win.minimized || !win.showing_on_its_workspace()) {
+            continue;
+        }
+        if (!CAPTURABLE_WINDOW_TYPES.has(win.get_window_type())) {
+            continue;
+        }
+        visibleWindows.push(win);
+    }
+
+    // sort_windows_by_stacking 返回从底到顶的顺序，反转后即最顶层窗口优先命中
+    const stacked = global.display.sort_windows_by_stacking(visibleWindows).reverse();
+    for (const win of stacked) {
+        const frame = win.get_frame_rect();
+        const clipped = clipRectToBounds([frame.x, frame.y, frame.width, frame.height], bounds);
+        if (clipped) {
+            candidates.push(clipped);
+        }
+    }
+
+    // 指针停在空白桌面或顶栏时自动回退吸附所在显示器整屏
+    for (const monitor of Main.layoutManager.monitors) {
+        const clipped = clipRectToBounds([monitor.x, monitor.y, monitor.width, monitor.height], bounds);
+        if (clipped) {
+            candidates.push(clipped);
+        }
+    }
+
+    return dedupeSnapTargets(candidates);
+}
 
 /** 避免在系统截图或录屏已经打开时叠加 Pinshot 框选 */
 export function nativeScreenshotActive() {
@@ -80,12 +130,14 @@ export class PinshotScreenshot {
             });
 
             const [width, height] = global.stage.get_size();
+            const snapTargets = collectWindowSnapTargets(width, height);
             const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
             if (session.cancellable.is_cancelled() || nativeScreenshotActive()) {
                 return CANCELLED;
             }
             session.selector = new RegionSelector({x: 0, y: 0, width, height}, {
-                name: 'pinshot-screenshot-selector', background: content, actions, defaultAction: defaultAction ?? 'confirm',
+                name: 'pinshot-screenshot-selector', background: content, actions,
+                defaultAction: defaultAction ?? 'confirm', snapTargets,
             });
             const selection = await session.selector.select();
             session.selector = null;

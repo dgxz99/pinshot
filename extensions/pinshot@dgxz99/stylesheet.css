@@ -35,6 +35,16 @@
     border-radius: 2px;
 }
 
+.pinshot-selection-size-badge {
+    color: rgba(255, 255, 255, 0.96);
+    background-color: rgba(24, 24, 30, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
 .pinshot-longshot-recording-edge {
     background-color: #78aeed;
 }

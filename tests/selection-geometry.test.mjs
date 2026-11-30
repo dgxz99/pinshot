@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {actionMenuPosition, handleAt, handlesFor, initialRegionOnMonitor, moveRegion, regionBetween,
-    resizeRegion, toolbarMonitor, toolbarPosition} from '../extensions/pinshot@dgxz99/selectionGeometry.js';
+import {actionMenuPosition, clipRectToBounds, dedupeSnapTargets, handleAt, handlesFor,
+    initialRegionOnMonitor, isClickGesture, moveRegion, regionBetween, resizeRegion,
+    sizeBadgePosition, snapTargetAt, toolbarMonitor, toolbarPosition} from '../extensions/pinshot@dgxz99/selectionGeometry.js';
 
 const bounds = {left: 10, top: 20, right: 300, bottom: 200};
 const region = [50, 60, 100, 80];
@@ -70,4 +71,37 @@ test('toolbar switches sides for edge selections and falls within a full display
     assert.deepEqual(toolbarPosition([900, 720, 124, 48], [170, 40], first), [846, 672]);
     assert.deepEqual(toolbarPosition([1024, 200, 250, 800], [170, 40], second), [1282, 952]);
     assert.deepEqual(toolbarPosition([0, 0, 1024, 768], [170, 40], first), [846, 720]);
+});
+
+test('clips window snap targets to stage bounds and discards tiny or off-screen rects', () => {
+    const stage = {left: 0, top: 0, right: 1920, bottom: 1080};
+    assert.deepEqual(clipRectToBounds([-40, 20, 600, 400], stage), [0, 20, 560, 400]);
+    assert.deepEqual(clipRectToBounds([1500, 800, 600, 400], stage), [1500, 800, 420, 280]);
+    assert.equal(clipRectToBounds([-500, 0, 400, 300], stage), null);
+    assert.equal(clipRectToBounds([100, 100, 6, 300], stage), null);
+});
+
+test('snap targets follow front-to-back stacking order, deduplicate, and fall back to monitor', () => {
+    const topWindow = [200, 150, 600, 400];
+    const bottomWindow = [100, 100, 900, 600];
+    const monitor = [0, 0, 1920, 1080];
+    const targets = dedupeSnapTargets([topWindow, topWindow, bottomWindow, monitor, monitor]);
+    assert.equal(targets.length, 3);
+
+    assert.deepEqual(snapTargetAt([300, 250], targets), topWindow);
+    assert.deepEqual(snapTargetAt([120, 120], targets), bottomWindow);
+    assert.deepEqual(snapTargetAt([1800, 900], targets), monitor);
+    assert.equal(snapTargetAt([2000, 2000], targets), null);
+});
+
+test('click gesture tolerates small jitter and separates from drags', () => {
+    assert.equal(isClickGesture([100, 100], [103, 97]), true);
+    assert.equal(isClickGesture([100, 100], [105, 100]), false);
+    assert.equal(isClickGesture([100, 100], [100, 106]), false);
+});
+
+test('size badge sits above top-left when room permits and flips inside near top edge', () => {
+    const monitorBounds = {left: 1024, top: 200, right: 2304, bottom: 1000};
+    assert.deepEqual(sizeBadgePosition([1200, 350, 400, 300], [84, 22], monitorBounds), [1200, 322]);
+    assert.deepEqual(sizeBadgePosition([1024, 200, 1280, 800], [84, 22], monitorBounds), [1030, 206]);
 });

@@ -36,6 +36,70 @@ export function containsPoint([x, y, width, height], [px, py]) {
     return px >= x && px <= x + width && py >= y && py <= y + height;
 }
 
+/** 将候选窗口或显示器矩形裁剪到可选边界内，过小则丢弃 */
+export function clipRectToBounds([x, y, width, height], {left, top, right, bottom}, minEdge = 8) {
+    const x1 = Math.max(left, Math.round(x));
+    const y1 = Math.max(top, Math.round(y));
+    const x2 = Math.min(right, Math.round(x + width));
+    const y2 = Math.min(bottom, Math.round(y + height));
+    const w = x2 - x1;
+    const h = y2 - y1;
+    if (w < minEdge || h < minEdge) {
+        return null;
+    }
+    return [x1, y1, w, h];
+}
+
+/** 保持从顶到底的叠放顺序，剔除完全重合的候选矩形（例如全屏窗口与显示器矩形重合） */
+export function dedupeSnapTargets(targets) {
+    const seen = new Set();
+    const result = [];
+    for (const rect of targets) {
+        if (!rect) {
+            continue;
+        }
+        const key = `${rect[0]},${rect[1]},${rect[2]},${rect[3]}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            result.push(rect);
+        }
+    }
+    return result;
+}
+
+/** 按从顶到底的候选顺序命中指针下方最上层窗口或显示器 */
+export function snapTargetAt(point, targets) {
+    if (!targets || targets.length === 0) {
+        return null;
+    }
+    for (const rect of targets) {
+        if (containsPoint(rect, point)) {
+            return rect;
+        }
+    }
+    return null;
+}
+
+/** 区分点击选窗口与拖动自由框选：微小抖动仍视为单击 */
+export function isClickGesture([x0, y0], [x1, y1], maxDistance = 4) {
+    return Math.abs(x1 - x0) <= maxDistance && Math.abs(y1 - y0) <= maxDistance;
+}
+
+/** 尺寸角标优先贴在选区左上角外侧，顶部空间不足时折入内侧 */
+export function sizeBadgePosition([x, y, width, height], [bw, bh], {left, top, right, bottom}) {
+    const gap = 6;
+    const maxX = Math.max(left + gap, right - bw - gap);
+    const maxY = Math.max(top + gap, bottom - bh - gap);
+    const aboveY = y - bh - gap;
+    const inside = aboveY < top + gap;
+    const bx = clamp(inside ? x + gap : x, left + gap, maxX);
+    const by = clamp(inside ? y + gap : aboveY, top + gap, maxY);
+    if (width <= 0 || height <= 0) {
+        return [bx, by];
+    }
+    return [Math.round(bx), Math.round(by)];
+}
+
 /** 移动到边界时保留原选区尺寸 */
 export function moveRegion([x, y, width, height], [dx, dy], {left, top, right, bottom}) {
     return [clamp(x + dx, left, right - width), clamp(y + dy, top, bottom - height), width, height];

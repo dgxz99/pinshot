@@ -1,0 +1,61 @@
+# OpenSpec 项目配置（pinshot）
+# 常规项目默认使用 vibe-light；复杂项目或重级变更可改设 vibe-full 或建变更时传入 --schema vibe-full
+schema: vibe-light
+
+# 若使用公司无痕外置独立 Store，可在本地排除的 openspec/config.yaml 中指定：
+# store: <your-store-id>
+
+context: |
+  项目定位: 面向 GNOME Shell 50 / 51（Wayland）的轻量级截图、非窗口桌面贴图（含离线 PP-OCRv5 划词选字与富文本代码卡片）、滚动长截图、GIF 录制与可选 Satty 标注工具；采用「GNOME Shell 扩展前端 + 按需运行的 Rust CLI/Core」分离架构，经会话 D-Bus Frontend1 通信，无常驻后台守护进程，不接管 GNOME 原生截图或其他应用的全局 Ctrl+C。
+  技术栈:
+    - Rust Workspace（Edition 2024，crates/pinshot-core + crates/pinshot-cli，可选特性 longshot、ocr）
+    - GNOME Shell 50 / 51 扩展（GJS ESM，extensions/pinshot@dgxz99/，GSettings XML Schema）
+    - 系统集成与运行依赖: Session D-Bus (zbus)、ScreenCast Portal (ashpd)、PipeWire + GStreamer (core/app/video)、wl-clipboard、pango-view、pure-onnx-ocr、可选 satty / notify-send
+    - 校验与测试工具: Cargo (rustfmt/clippy/test)、Node.js 22+ (node:test)、glib-compile-schemas、desktop-file-validate、Bash
+  常用命令:
+    - 开发构建（全特性）: cargo build --all-features
+    - 发布构建（与安装/打包脚本一致）: cargo build --release --locked -p pinshot-cli --features longshot,ocr
+    - Rust 格式检查: cargo fmt --check
+    - Rust 静态检查（双配置，对齐 CI）: cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked --all-targets --all-features -- -D warnings
+    - Rust 单测（默认特性 + 全特性，对齐 CI）: cargo test --locked && cargo test --locked --all-features
+    - Rust 聚焦单测: cargo test --all-features <测试名过滤>
+    - 扩展 JS 逻辑单测: node --test tests/*.mjs
+    - 扩展 ESM 语法校验（对齐 CI）: node --experimental-vm-modules -e "import fs from 'node:fs'; import vm from 'node:vm'; for (const f of fs.readdirSync('extensions/pinshot@dgxz99').filter(x => x.endsWith('.js'))) { new vm.SourceTextModule(fs.readFileSync('extensions/pinshot@dgxz99/' + f, 'utf8'), {identifier: f}); }"
+    - Schema / 桌面入口 / 脚本校验（对齐 CI）: glib-compile-schemas --strict extensions/pinshot@dgxz99/schemas && desktop-file-validate data/io.github.dgxz99.pinshot.desktop && bash -n scripts/*.sh（仅静态校验不改产物时可为 glib-compile-schemas 追加 --dry-run）
+  受保护/禁改路径（未经明确授权禁止修改）:
+    - extensions/pinshot@dgxz99/schemas/gschemas.compiled、dist/、target/（自动编译或打包产物，已加入 .gitignore，禁止手改或提交）
+    - .github/workflows/release.yml、packaging/aur/（含 PKGBUILD 与 .install；关联 GitHub Release、AUR pinshot/pinshot-bin 自动发布与 PP-OCRv5 模型固定 SHA-256 校验，常规功能开发未经明确授权不得修改）
+    - docs/releases/ 下已发布 tag 对应的历史发布说明（如 v0.1.0.md～v0.3.0.md，禁止回溯篡改；新版本发版时仅新增对应版本文件）
+    - .agent/（通过 .git/info/exclude 排除的本机私有上下文目录，禁止暂存或提交到 Git）
+    - LICENSE（开源协议文件，未经明确授权不得修改）
+  项目特有约束与环境备忘:
+    - Cargo 可选特性: longshot（同时涵盖长截图与 GIF）与 ocr 均非默认特性，修改相关模块必须运行 --all-features 构建、Clippy 与单测；编译 longshot 依赖 pkg-config 及 GStreamer Core/App/Video 开发库，文字卡片单测依赖 pango-view 与 DejaVu 字体
+    - GNOME Shell 50 / 51 与 GJS 约束: 贴图作为 Shell 场景节点通过 St.ImageContent 绘制（GNOME 51 已移除 Clutter.Image）；扩展内调用 CLI 统一经 coreRunner.js 异步子进程，禁止同步阻塞 Shell 主循环；D-Bus fd 传输 PNG 须使用 Gio.MemoryInputStream.new_from_bytes() + splice_async()；修改扩展代码后需注销重登录 GNOME Wayland 才会重新加载
+    - 外部契约与权限兼容: 会话 D-Bus 契约固定为 io.github.dgxz99.Pinshot.Frontend / /io/github/dgxz99/Pinshot/Frontend / io.github.dgxz99.Pinshot.Frontend1（保持旧方法降级兼容）；扩展 UUID 固定为 pinshot@dgxz99，GSettings Schema ID 与桌面入口 App ID 固定为 io.github.dgxz99.pinshot；剪贴板 PNG 私有块 psCL 用于保存显示倍率；~/.cache/pinshot/ 目录权限 0700、缓存文件与 ScreenCast restore_token 权限 0600
+  托管模式: repo（随代码提交 Git，specs/ 作为活规格事实源）
+
+rules:
+  proposal:
+    - "动笔前必须先阅读涉及模块的最新源码；旧规格与源码冲突时以源码为准并顺手局部校正"
+    - "必须完整锁定已拍板决策与 Non-Goals，禁止把未确认假设写进提案"
+  specs:
+    - "使用 openspec/glossary.md（若存在）中统一的领域术语"
+    - "仅保留 OpenSpec 解析所需的英文结构关键字（ADDED/MODIFIED Requirements、Requirement:、Scenario:、WHEN/THEN、SHALL/MUST），其余标题与正文一律使用简体中文（推荐写法：必须（SHALL））"
+    - "仅描述外部可观测行为与可测试场景，不写内部类名或实现步骤"
+  design:
+    - "优先深模块与窄接口，明确每个关键能力的 Test Seams（测试接缝）"
+    - "仅对高争议或难逆转的架构拍板新增 openspec/adr/，常规选型不滥写"
+  tasks:
+    - "强制按垂直切片分 Batch，标注 [Depends] 与 [Mode]，每批必须自带测试与验证检查点"
+    - "核心业务逻辑、状态机与 Bug 修复批次标记 [Mode: TDD]"
+
+operations:
+  apply:
+    guidance:
+      - "每次只推进一个 Batch，跑通该批 Checkpoint 验证后再勾选完成并进入下一批"
+      - "标为 [Mode: TDD] 的批次严格执行垂直切片红绿灯循环（一次 1 个失败测试 → 最少实现通过）"
+      - "严守已锁定决策、模块边界与受保护/禁改路径；遇到设计冲突或阻塞立即暂停询问，不擅自改方案"
+  archive:
+    guidance:
+      - "归档前必须先经用户明确确认结果（L2 完成 /opsx:verify；L3 完成并行双轴 /code-review）"
+      - "若为公司无痕模式，仅同步经过源码核实的局部规格变更，不盲目覆盖全量文档"

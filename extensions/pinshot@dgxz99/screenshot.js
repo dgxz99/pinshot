@@ -8,6 +8,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {CANCEL_ACTION} from './actionIcons.js';
 import {runPinshotAsync} from './coreRunner.js';
+import {computeCropPixelRect} from './pinGeometry.js';
 import {CANCELLED_REGION, RegionSelector} from './regionSelector.js';
 import {clipRectToBounds, dedupeSnapTargets, panelRectsFromWorkArea} from './selectionGeometry.js';
 import {OUTPUT_ACTIONS, parseSelectionShortcut, SELECTION_ACTIONS} from './selectionShortcuts.js';
@@ -262,18 +263,15 @@ export class PinshotScreenshot {
         });
     }
 
-    /** Surface 与 stage 共用原点，裁剪边界向外取整并限制在纹理内 */
-    async _writeSelection(texture, scale, [x, y, width, height], stream, cancellable) {
-        const left = Math.max(0, Math.floor(x * scale));
-        const top = Math.max(0, Math.floor(y * scale));
-        const right = Math.min(texture.get_width(), Math.ceil((x + width) * scale));
-        const bottom = Math.min(texture.get_height(), Math.ceil((y + height) * scale));
-        if (right <= left || bottom <= top) {
+    /** Surface 与 stage 共用原点，就近对齐物理像素并限制在纹理内 */
+    async _writeSelection(texture, scale, rect, stream, cancellable) {
+        const crop = computeCropPixelRect(rect, scale, texture.get_width(), texture.get_height());
+        if (!crop) {
             throw new Error('截图选区超出冻结画面');
         }
         const memory = Gio.MemoryOutputStream.new_resizable();
         try {
-            await Shell.Screenshot.composite_to_stream(texture, left, top, right - left, bottom - top,
+            await Shell.Screenshot.composite_to_stream(texture, crop.left, crop.top, crop.width, crop.height,
                 scale, null, 0, 0, 1, memory);
         } finally {
             memory.close(null);

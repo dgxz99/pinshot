@@ -1,6 +1,8 @@
 /* Pinshot 贴图与交互浮层样式 */
 
+/* 外框尺寸由 PinActor 向外补偿，避免边框或内边距压缩内部图像内容区 */
 .pinshot-pin {
+    padding: 0;
     border: 1px solid rgba(255, 255, 255, 0.22);
     border-radius: 4px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);

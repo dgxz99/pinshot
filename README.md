@@ -117,11 +117,11 @@ Trigger actions via global shortcuts, the GNOME top-bar icon, the Pinshot app la
 1. Press `Super+Shift+P` to freeze the screen: hover to auto-highlight windows, panels, or visual sub-regions (scroll or press `Tab` / `Shift+Tab` to cycle between sub-region, parent pane, window, and monitor), click to lock, or drag a custom region. Move the selection by dragging inside it, or resize it with the handles.
 2. The toolbar goes from left to right: **Scrolling capture → GIF → Annotate → Pin → Save → Cancel → Copy**. `Enter` copies only; `Esc` or right-click cancels. Save exports a PNG without changing the clipboard. Pin keeps the selection in place at 1:1 size and copies it. Use `pinshot capture-pin` if you want `Enter` to pin instead.
 3. For fullscreen capture of the active monitor, use the top-bar menu, `pinshot capture-fullscreen`, or bind a shortcut in preferences. It flashes the monitor briefly, copies the PNG to the clipboard, and respects auto-save and notification settings.
-4. In the selection, `Ctrl+C` copies, `P` pins, and `E` opens Satty. These three bindings are configurable independently of global shortcuts: for example, set `Ctrl+T` to pin the current selection without changing what `Ctrl+T` does outside it. In Satty, `Enter` saves and copies the annotated capture; `Esc` leaves the clipboard unchanged.
+4. In the selection, `Ctrl+C` copies, `P` pins, and `E` opens Satty. These three bindings are configurable independently of global shortcuts: for example, set `Ctrl+T` to pin the current selection without changing what `Ctrl+T` does outside it. In Satty, either `Enter`/Save or `Ctrl+C`/Copy pins the annotated capture in place (or updates the existing pin in place) and copies it to the clipboard with its display scale preserved; `Esc` cancels without creating/changing a pin or modifying the clipboard.
 
 ### Work with pins
 
-Copy an image or some text in any app and press `Super+Shift+V`. Pinshot doesn’t take over the app’s `Ctrl+C`. A screenshot copied by Pinshot keeps its original display size when pinned again, subject to fit-to-screen for large images. For external images on scaled displays, the Screenshots page offers a device-pixel 1:1 option.
+Copy an image or some text in any app and press `Super+Shift+V`. Pinshot doesn’t take over the app’s `Ctrl+C`. A screenshot copied by Pinshot (or a local PNG carrying Pinshot scale metadata) keeps its original display size when pinned again, and external images without scale metadata default to crisp device-pixel 1:1 on the current display (configurable on the Screenshots page), subject to fit-to-screen for large images.
 
 | Action | Gesture |
 | --- | --- |

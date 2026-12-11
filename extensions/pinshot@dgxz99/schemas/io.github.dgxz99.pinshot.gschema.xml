@@ -42,7 +42,7 @@
       <default>['e']</default>
     </key>
     <key name="clipboard-image-device-pixels" type="b">
-      <default>false</default>
+      <default>true</default>
     </key>
     <key name="screenshot-auto-save" type="b">
       <default>false</default>

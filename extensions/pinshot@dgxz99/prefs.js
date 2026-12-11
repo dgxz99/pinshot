@@ -194,7 +194,7 @@ export default class PinshotPreferences extends ExtensionPreferences {
         const clipboard = new Adw.PreferencesGroup({title: '剪贴板图片'});
         const devicePixels = new Adw.SwitchRow({
             title: '外部图片按屏幕像素 1:1 显示',
-            subtitle: '用于没有原始倍率的图片，以指针所在屏幕为准。Pinshot 复制的截图优先保留原来的大小，大图仍会自动适屏。',
+            subtitle: '默认开启。用于不含原始倍率元数据的外部或本地图片，按指针所在屏幕物理像素 1:1 显示；关闭后按逻辑像素 1:1 显示。Pinshot 截图优先保留原倍率，大图仍会自动适屏。',
         });
         settings.bind('clipboard-image-device-pixels', devicePixels, 'active', Gio.SettingsBindFlags.DEFAULT);
         clipboard.add(devicePixels);

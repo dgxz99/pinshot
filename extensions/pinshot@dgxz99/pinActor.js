@@ -18,6 +18,14 @@ import {
     selectWordAt,
     toImageCoords,
 } from './ocrSelection.js';
+import {
+    computeBaseLogicalSize,
+    computeInPlaceOuterPosition,
+    computeMaxTextureEdge,
+    computeOuterSize,
+    computeScaledContentSize,
+    contentBoxFromActor,
+} from './pinGeometry.js';
 
 const DOUBLE_CLICK_MS = 320;
 const DOUBLE_CLICK_MAX_DELTA = 8;
@@ -42,9 +50,13 @@ export class PinActor {
         this.hasText = Boolean(payload.has_text);
         this.titlePreview = payload.title_preview ?? '';
 
-        // 逻辑 1:1 基准尺寸（分数缩放严格还原）
-        this._baseWidth = Math.max(24, Math.round(this._pixelWidth / this._sourceScale));
-        this._baseHeight = Math.max(24, Math.round(this._pixelHeight / this._sourceScale));
+        // 逻辑 1:1 基准内容尺寸（保留分数缩放精度，极小图等比保形）
+        [this._baseWidth, this._baseHeight] = computeBaseLogicalSize(
+            this._pixelWidth,
+            this._pixelHeight,
+            this._sourceScale
+        );
+        this._borderInsets = this._defaultBorderInsets();
 
         this._scale = 1.0;
         this._opacity = clamp(this._config.default_opacity ?? 1.0, 0.15, 1.0);
@@ -121,6 +133,7 @@ export class PinActor {
             this.actor.connect('motion-event', (_actor, event) => this._onMotion(event)),
             this.actor.connect('leave-event', () => this._onLeave()),
             this.actor.connect('scroll-event', (_actor, event) => this._onScroll(event)),
+            this.actor.connect('style-changed', () => this._syncBorderInsets()),
         ];
     }
 
@@ -259,10 +272,11 @@ export class PinActor {
         if (!this._canSelectText() || (eventState & Clutter.ModifierType.MOD1_MASK)) {
             return null;
         }
-        const localX = stageX - this.actor.x;
-        const localY = stageY - this.actor.y;
-        const w = this.actor.width;
-        const h = this.actor.height;
+        const box = this._contentBox();
+        const localX = stageX - box.x;
+        const localY = stageY - box.y;
+        const w = box.width;
+        const h = box.height;
         if (localX < 0 || localY < 0 || localX > w || localY > h) {
             return null;
         }
@@ -296,16 +310,68 @@ export class PinActor {
         return Clutter.EVENT_PROPAGATE;
     }
 
+    _defaultBorderInsets() {
+        const themeScale = St.ThemeContext.get_for_stage(global.stage)?.scale_factor || 1;
+        const border = Math.max(1, Math.round(themeScale));
+        return {left: border, right: border, top: border, bottom: border};
+    }
+
+    _syncBorderInsets() {
+        if (this._destroyed || !this.actor || this._mini || !this.actor.get_stage()) {
+            return;
+        }
+        let node;
+        try {
+            node = this.actor.get_theme_node();
+        } catch (_err) {
+            return;
+        }
+        if (!node) {
+            return;
+        }
+        const next = {
+            left: node.get_border_width(St.Side.LEFT) + node.get_padding(St.Side.LEFT),
+            right: node.get_border_width(St.Side.RIGHT) + node.get_padding(St.Side.RIGHT),
+            top: node.get_border_width(St.Side.TOP) + node.get_padding(St.Side.TOP),
+            bottom: node.get_border_width(St.Side.BOTTOM) + node.get_padding(St.Side.BOTTOM),
+        };
+        const prev = this._borderInsets;
+        if (next.left === prev.left && next.right === prev.right &&
+            next.top === prev.top && next.bottom === prev.bottom) {
+            return;
+        }
+        this._borderInsets = next;
+        const [outerW, outerH] = this._scaledSize();
+        this.actor.set_size(outerW, outerH);
+        this.actor.set_position(
+            this.actor.x + prev.left - next.left,
+            this.actor.y + prev.top - next.top
+        );
+        this._syncOcrOverlay(Boolean(this._textSelection));
+    }
+
+    _contentBox() {
+        return contentBoxFromActor(
+            this.actor.x,
+            this.actor.y,
+            this.actor.width,
+            this.actor.height,
+            this._borderInsets
+        );
+    }
+
+    _scaledContentSize() {
+        return computeScaledContentSize(this._baseWidth, this._baseHeight, this._scale);
+    }
+
     _scaledSize() {
-        return [
-            Math.max(24, Math.round(this._baseWidth * this._scale)),
-            Math.max(24, Math.round(this._baseHeight * this._scale)),
-        ];
+        const [contentW, contentH] = this._scaledContentSize();
+        return computeOuterSize(contentW, contentH, this._borderInsets);
     }
 
     /**
      * 计算初始缩放与弹出位置：
-     * - 区域截图带原始选区坐标时，按 1:1 尺寸原位贴出；
+     * - 区域截图带原始选区坐标时，按 1:1 尺寸原位贴出（外框外扩抵消边框偏移）；
      * - 其他来源（剪贴板、长图、历史恢复）超工作区 75% 时等比收敛并围绕指针居中。
      */
     _initGeometry(payload) {
@@ -313,7 +379,12 @@ export class PinActor {
             this._zoomMin = this._config.min_scale;
             this._scale = 1.0;
             const [w, h] = this._scaledSize();
-            const clamped = this._clampPositionToMonitors(payload.initial_x, payload.initial_y, w, h);
+            const [outerX, outerY] = computeInPlaceOuterPosition(
+                payload.initial_x,
+                payload.initial_y,
+                this._borderInsets
+            );
+            const clamped = this._clampPositionToMonitors(outerX, outerY, w, h);
             this.actor.set_size(w, h);
             this.actor.set_position(clamped.x, clamped.y);
             return;
@@ -439,9 +510,10 @@ export class PinActor {
             const type = event.type();
             if (type === Clutter.EventType.MOTION) {
                 const [curX, curY] = event.get_coords();
-                const localX = curX - this.actor.x;
-                const localY = curY - this.actor.y;
-                const {ix, iy} = toImageCoords(localX, localY, this.actor.width, this.actor.height, this._ocrDoc);
+                const box = this._contentBox();
+                const localX = curX - box.x;
+                const localY = curY - box.y;
+                const {ix, iy} = toImageCoords(localX, localY, box.width, box.height, this._ocrDoc);
                 const focus = locateCaret(this._ocrDoc, ix, iy);
                 this._textSelection = normalizeSelection(this._selectAnchor, focus);
                 if (this._textSelection) {
@@ -515,18 +587,20 @@ export class PinActor {
             this._hideCopyPill();
             return;
         }
-        const rects = computeSelectionRects(this._ocrDoc, this._textSelection, this.actor.width, this.actor.height);
+        const box = this._contentBox();
+        const rects = computeSelectionRects(this._ocrDoc, this._textSelection, box.width, box.height);
         if (rects.length === 0) {
             this._hideCopyPill();
             return;
         }
-        this._showCopyPill(rects);
+        this._showCopyPill(rects, box);
     }
 
-    _showCopyPill(rects) {
+    _showCopyPill(rects, contentBox = null) {
         if (this._destroyed) {
             return;
         }
+        const box = contentBox ?? this._contentBox();
         if (!this._copyPill) {
             this._copyPill = new St.Button({
                 label: '复制',
@@ -551,10 +625,10 @@ export class PinActor {
             maxY = Math.max(maxY, r.y + r.height);
         }
 
-        const stageMinX = this.actor.x + minX;
-        const stageMaxX = this.actor.x + maxX;
-        const stageMinY = this.actor.y + minY;
-        const stageMaxY = this.actor.y + maxY;
+        const stageMinX = box.x + minX;
+        const stageMaxX = box.x + maxX;
+        const stageMinY = box.y + minY;
+        const stageMaxY = box.y + maxY;
 
         this._copyPill.show();
         Main.layoutManager.uiGroup.set_child_above_sibling(this._copyPill, null);
@@ -690,19 +764,25 @@ export class PinActor {
             return;
         }
 
-        const oldW = Math.max(1, this.actor.width);
-        const oldH = Math.max(1, this.actor.height);
-        const relX = (anchorStageX - this.actor.x) / oldW;
-        const relY = (anchorStageY - this.actor.y) / oldH;
+        const box = this._contentBox();
+        const relX = (anchorStageX - box.x) / box.width;
+        const relY = (anchorStageY - box.y) / box.height;
 
         this._scale = nextScale;
-        const [newW, newH] = this._scaledSize();
+        const [newContentW, newContentH] = this._scaledContentSize();
+        const [newOuterW, newOuterH] = computeOuterSize(newContentW, newContentH, this._borderInsets);
 
-        const rawX = Math.round(anchorStageX - relX * newW);
-        const rawY = Math.round(anchorStageY - relY * newH);
-        const clamped = this._clampPositionToMonitors(rawX, rawY, newW, newH);
+        const rawContentX = anchorStageX - relX * newContentW;
+        const rawContentY = anchorStageY - relY * newContentH;
+        const [rawOuterX, rawOuterY] = computeInPlaceOuterPosition(rawContentX, rawContentY, this._borderInsets);
+        const clamped = this._clampPositionToMonitors(
+            Math.round(rawOuterX),
+            Math.round(rawOuterY),
+            newOuterW,
+            newOuterH
+        );
 
-        this.actor.set_size(newW, newH);
+        this.actor.set_size(newOuterW, newOuterH);
         this.actor.set_position(clamped.x, clamped.y);
         this._syncOcrOverlay(Boolean(this._textSelection));
     }
@@ -847,8 +927,11 @@ export class PinActor {
         this.hasText = Boolean(payload.has_text);
         this.titlePreview = payload.title_preview ?? this.titlePreview;
 
-        this._baseWidth = Math.max(24, Math.round(this._pixelWidth / this._sourceScale));
-        this._baseHeight = Math.max(24, Math.round(this._pixelHeight / this._sourceScale));
+        [this._baseWidth, this._baseHeight] = computeBaseLogicalSize(
+            this._pixelWidth,
+            this._pixelHeight,
+            this._sourceScale
+        );
         this._tempHidden = false;
         this._syncVisibility();
 
@@ -860,6 +943,7 @@ export class PinActor {
             this._loadFullTexture();
             const [w, h] = this._scaledSize();
             this.actor.set_size(w, h);
+            this.ensureVisibleOnMonitors();
         }
     }
 
@@ -926,15 +1010,12 @@ export class PinActor {
     }
 
     _computeMaxTextureEdge() {
-        const cfgLimit = Math.max(512, this._config.max_texture_edge_px ?? 4096);
-        let maxMonitorEdge = 1920;
-        for (const monitor of Main.layoutManager.monitors) {
-            const physEdge = Math.max(monitor.width, monitor.height) * (monitor.scale || 1);
-            if (physEdge > maxMonitorEdge) {
-                maxMonitorEdge = physEdge;
-            }
-        }
-        return Math.round(Math.min(cfgLimit, maxMonitorEdge * 2));
+        const monitors = Main.layoutManager.monitors.map((monitor, index) => ({
+            width: monitor.width,
+            height: monitor.height,
+            scale: global.display.get_monitor_scale(monitor.index ?? index),
+        }));
+        return computeMaxTextureEdge(monitors, this._config.max_texture_edge_px);
     }
 
     _loadTextureFromPath(filePath, maxEdge) {

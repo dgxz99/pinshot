@@ -61,18 +61,7 @@ pub fn read_clipboard() -> Result<ClipboardContent> {
                 if let Some(raw) = paste_bytes(&mime)? {
                     let uri_text = String::from_utf8_lossy(&raw);
                     if let Some(path) = first_existing_image_path(&uri_text) {
-                        let file_bytes = fs::read(&path).map_err(|e| PinshotError::io(&path, e))?;
-                        let png_bytes = ensure_png_bytes(&file_bytes)?;
-                        let title = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("本地图片")
-                            .to_string();
-                        return Ok(ClipboardContent::Image {
-                            png_bytes,
-                            title_preview: title,
-                            source_scale: None,
-                        });
+                        return load_local_image_content(&path);
                     }
                 }
             }
@@ -379,6 +368,23 @@ fn select_mime_candidates(available: &[String]) -> Vec<ClipboardCandidate> {
     result
 }
 
+/// 从本地图片文件读取剪贴板图像内容（若为携带 `psCL` 的 PNG 则保留原始倍率）
+fn load_local_image_content(path: &Path) -> Result<ClipboardContent> {
+    let file_bytes = fs::read(path).map_err(|e| PinshotError::io(path, e))?;
+    let source_scale = clipboard_png::source_scale(&file_bytes);
+    let png_bytes = ensure_png_bytes(&file_bytes)?;
+    let title = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("本地图片")
+        .to_string();
+    Ok(ClipboardContent::Image {
+        png_bytes,
+        title_preview: title,
+        source_scale,
+    })
+}
+
 /// 从 `text/uri-list` 内容中提取第一个存在且为受支持格式的本地图片路径
 fn first_existing_image_path(uri_list: &str) -> Option<PathBuf> {
     for line in uri_list.lines() {
@@ -504,5 +510,47 @@ mod tests {
 
         let found = first_existing_image_path(&uri_list).expect("应找到本地图片路径");
         assert_eq!(found, img);
+    }
+
+    #[test]
+    fn local_png_uri_reads_pscl_scale_when_present_and_none_when_absent() {
+        let dir = TempDir::new().expect("创建临时目录失败");
+        let pixels = image::RgbImage::from_pixel(16, 12, image::Rgb([12, 34, 56]));
+        let mut raw_png = std::io::Cursor::new(Vec::new());
+        pixels
+            .write_to(&mut raw_png, image::ImageFormat::Png)
+            .unwrap();
+        let plain_png = raw_png.into_inner();
+        let tagged_png = clipboard_png::with_source_scale(&plain_png, 1.25).unwrap();
+
+        let tagged_path = dir.path().join("tagged.png");
+        fs::write(&tagged_path, &tagged_png).unwrap();
+        let tagged_content = load_local_image_content(&tagged_path).unwrap();
+        match tagged_content {
+            ClipboardContent::Image {
+                title_preview,
+                source_scale,
+                ..
+            } => {
+                assert_eq!(title_preview, "tagged.png");
+                assert_eq!(source_scale, Some(1.25));
+            }
+            other => panic!("期望 Image，实际得到: {other:?}"),
+        }
+
+        let plain_path = dir.path().join("plain.png");
+        fs::write(&plain_path, &plain_png).unwrap();
+        let plain_content = load_local_image_content(&plain_path).unwrap();
+        match plain_content {
+            ClipboardContent::Image {
+                title_preview,
+                source_scale,
+                ..
+            } => {
+                assert_eq!(title_preview, "plain.png");
+                assert_eq!(source_scale, None);
+            }
+            other => panic!("期望 Image，实际得到: {other:?}"),
+        }
     }
 }

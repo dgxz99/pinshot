@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{Seek, Write};
 use std::os::fd::AsFd;
+use std::path::Path;
 
 use zbus::blocking::Connection;
 use zbus::zvariant::Fd;
@@ -47,6 +48,12 @@ trait Frontend1 {
         default_action: &str,
     ) -> zbus::Result<(f64, String)>;
     fn get_screenshot_settings(&self) -> zbus::Result<(bool, String, String, bool)>;
+    fn edit_image(
+        &self,
+        input_path: &str,
+        output_fd: Fd<'_>,
+        options_json: &str,
+    ) -> zbus::Result<String>;
 }
 
 /// 统一前端 D-Bus 客户端（通过 Session Bus 调用 `Frontend1` 接口）
@@ -80,7 +87,7 @@ impl FrontendClient {
         self.proxy.update_pin(id, &json).map_err(map_zbus_err)
     }
 
-    /// 临时隐藏或恢复指定贴图（进入/退出 satty 标注时避让）
+    /// 临时隐藏或恢复指定贴图（进入/退出内置标注时按需避让）
     pub fn set_pin_temporary_hidden(&self, id: &str, hidden: bool) -> Result<bool> {
         self.proxy
             .set_pin_temporary_hidden(id, hidden)
@@ -190,6 +197,30 @@ impl FrontendClient {
                 Ok(1.0)
             }
             Err(err) => Err(map_zbus_err(err)),
+        }
+    }
+
+    /// 调用 GNOME Shell 内置无窗口标注画布编辑图片；返回空字符串表示用户取消
+    pub fn edit_image(
+        &self,
+        input_path: &Path,
+        output: &File,
+        options_json: &str,
+    ) -> Result<String> {
+        let path_str = input_path.to_str().ok_or_else(|| {
+            PinshotError::Dbus(format!(
+                "待标注图片路径包含非法 UTF-8：{}",
+                input_path.display()
+            ))
+        })?;
+        match self
+            .proxy
+            .edit_image(path_str, Fd::from(output.as_fd()), options_json)
+        {
+            Err(ref error) if unknown_method(error) => Err(PinshotError::Dbus(
+                "当前运行的 GNOME Shell 扩展版本不支持内置标注，请更新扩展并重新登录".into(),
+            )),
+            result => result.map_err(map_zbus_err),
         }
     }
 

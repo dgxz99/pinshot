@@ -28,7 +28,7 @@ Pin a screenshot, an image, or a copied snippet next to your work so you can ref
 | Scrolling capture | Capture a page or scrollable panel vertically or horizontally. Extend either end of the chosen axis without repeating overlapping content. |
 | GIF recording | Choose a frame rate before recording, include the pointer, and stop to save a looping GIF. |
 | Top-bar menu & launcher | GNOME top-bar icon (color or monochrome) with quick actions and a shortcut toggle, plus an application launcher for Preferences and quick captures. |
-| Annotation | Optional: open a selection or edit an existing pin in [Satty](https://github.com/Satty-org/Satty). |
+| Annotation | Built-in windowless inline annotation across region captures, existing pins, and scrolling captures: rectangle/ellipse (hollow or filled), arrow/line (tapered arrow, solid arrow, line, dashed line), brush, highlighter, mosaic/blur, text (native IBus & Fcitx5 in-place CJK input), and step numbers (solid or hollow), with independent per-tool stroke widths, windowless HSV custom color picker with pixel eyedropper, re-editing, and undo/redo—no external annotator required. |
 
 ## Installation
 
@@ -71,7 +71,7 @@ For development, `--symlink` links the extension directory to the checkout; `--s
 | GNOME Shell 50 / 51, `gnome-extensions` | Running and managing the extension |
 | `wl-clipboard`, `pango-view` (Pango) | Clipboard access and text cards |
 | GNOME ScreenCast Portal, PipeWire, GStreamer (`pipewiresrc`, `videorate`, `videoconvert`) | Scrolling capture and GIF recording |
-| `satty`, `notify-send` (`libnotify`) | Optional: annotation and desktop notifications |
+| `notify-send` (`libnotify`) | Optional: desktop notifications |
 
 ### Enable the extension
 
@@ -115,9 +115,9 @@ Trigger actions via global shortcuts, the GNOME top-bar icon, the Pinshot app la
 ### Capture, copy, or pin
 
 1. Press `Super+Shift+P` to freeze the screen: hover to auto-highlight windows, panels, or visual sub-regions (scroll or press `Tab` / `Shift+Tab` to cycle between sub-region, parent pane, window, and monitor), click to lock, or drag a custom region. Move the selection by dragging inside it, or resize it with the handles.
-2. The toolbar goes from left to right: **Scrolling capture → GIF → Annotate → Pin → Save → Cancel → Copy**. `Enter` copies only; `Esc` or right-click cancels. Save exports a PNG without changing the clipboard. Pin keeps the selection in place at 1:1 size and copies it. Use `pinshot capture-pin` if you want `Enter` to pin instead.
+2. Once locked, the toolbar shows **8 built-in annotation tools (rectangle, ellipse, arrow/line, brush, highlighter, mosaic/blur, text, step number) → Undo/Redo → Scrolling capture/GIF → Pin → Save → Cancel → Copy**. Picking a tool opens a compact icon-only secondary style bar right next to the toolbar (independent per-tool widths, 8 color presets, plus a windowless HSV custom color picker and 11×11 pixel eyedropper). Selection handles stay active throughout annotation so you can resize the crop without shifting drawn items; click existing items to move, restyle, resize handles, or press `Delete`, and double-click text to edit.
 3. For fullscreen capture of the active monitor, use the top-bar menu, `pinshot capture-fullscreen`, or bind a shortcut in preferences. It flashes the monitor briefly, copies the PNG to the clipboard, and respects auto-save and notification settings.
-4. In the selection, `Ctrl+C` copies, `P` pins, and `E` opens Satty. These three bindings are configurable independently of global shortcuts: for example, set `Ctrl+T` to pin the current selection without changing what `Ctrl+T` does outside it. In Satty, either `Enter`/Save or `Ctrl+C`/Copy pins the annotated capture in place (or updates the existing pin in place) and copies it to the clipboard with its display scale preserved; `Esc` cancels without creating/changing a pin or modifying the clipboard.
+4. Inside a locked selection, press `1`–`8` to toggle tools (press again to exit the tool), scroll to adjust stroke width / font size / mosaic intensity, and use `Ctrl+Z` / `Ctrl+Shift+Z` to undo/redo. Delivery defaults to `Ctrl+C` (copy), `P` (pin), `Ctrl+S` (save), and `Enter` (default action), each delivering exactly what you chose (copy writes the scaled PNG and respects auto-save/notification settings; pin pins 1:1 in place and copies; save exports a PNG only). `pinshot capture-edit` pre-activates your last used tool and defaults `Enter` to pin. When no annotations exist, `Esc` or right-click cancels immediately; when annotations are present, dismissal steps back safely with a confirmation toast to prevent accidental loss.
 
 ### Work with pins
 
@@ -126,21 +126,21 @@ Copy an image or some text in any app and press `Super+Shift+V`. Pinshot doesn�
 | Action | Gesture |
 | --- | --- |
 | Select and bring forward / move | Left-drag on blank area, edge grip, or while holding `Alt` |
-| Select text on a pin (OCR) | Hover over text and left-drag (double-click to select a word; click floating Copy or press `Ctrl+C`) |
+| Select text on a pin (OCR) | Hover over text and left-drag (double-click to select a word; press `Ctrl+C` or right-click to copy) |
 | Close and keep in history | Double-click blank area or middle-click |
 | Zoom / change opacity | Scroll / `Ctrl`+scroll |
 | Copy, annotate, save, OCR, or reset size | Right-click for the menu |
 | Collapse or expand a pin | Right-click menu or `Shift+R` |
 | Enable click-through | Right-click menu or `T` |
 
-When a pin receives keyboard input, `Ctrl+C` copies selected text (or the image when nothing is selected), `Ctrl+A` selects all recognized text, `E` opens Satty, `0` resets its size, and `Esc` clears text selection or closes the pin. If another window is receiving the keys, use the pin’s right-click menu instead. Once click-through is enabled, use `Super+Shift+U`, the top-bar menu, or `pinshot unghost-all` to regain mouse control. By default, pins on a display temporarily hide when an app goes fullscreen there.
+When a pin receives keyboard input, `Ctrl+C` copies selected text (or the image when nothing is selected), `Ctrl+A` selects all recognized text, `E` opens the built-in inline annotator in place (updating the pin, archiving the previous revision, re-running OCR, and syncing the clipboard on confirm), `0` resets its size, and `Esc` clears text selection or closes the pin. If another window is receiving the keys, use the pin’s right-click menu instead. Once click-through is enabled, use `Super+Shift+U`, the top-bar menu, or `pinshot unghost-all` to regain mouse control. By default, pins on a display temporarily hide when an app goes fullscreen there.
 
 ### Capture scrolling content
 
-1. Select the area in a normal capture, then choose vertical or horizontal from the leftmost toolbar button. You can also start from the top-bar menu or run `pinshot longshot` / `pinshot longshot --horizontal`.
+1. Select the area in a normal capture, then choose vertical or horizontal from the scrolling capture button on the toolbar. You can also start from the top-bar menu or run `pinshot longshot` / `pinshot longshot --horizontal`.
 2. Choose the monitor in GNOME’s screen-sharing dialog. A normal capture reuses the selection after authorization; the dedicated command asks you to select the area on the shared monitor. The whole selection must fit on that monitor, with room outside it for the controls.
 3. Scroll along the selected axis in either direction. If Pinshot asks you to scroll back, return to where stitching last succeeded, then continue with smaller steps. For something like a scrollable code block, select the content and leave unrelated sidebars or overlays out of the frame.
-4. Choose Annotate, Pin, Save, or Copy to finish, or click × to discard. The controls and capture border stay out of the output. Capture finishes automatically when the scrolling axis reaches 24,000 pixels or the memory limit is reached.
+4. Choose Annotate, Pin, Save, or Copy to finish, or click × to discard. The controls and capture border stay out of the output. Choosing Annotate opens the built-in windowless canvas anchored near the recorded area (scroll to zoom, hold Space or middle-drag to pan) and pins seamlessly in place at the current position and zoom. Capture finishes automatically when the scrolling axis reaches 24,000 pixels or the memory limit is reached.
 
 GNOME can remember the shared monitor. To choose a different one, use `pinshot longshot --choose-screen`. GIF recording shares this authorization and cannot run at the same time as scrolling capture. Pinshot closes the screen-sharing session when it’s done. Stopping sharing from GNOME cancels the capture in progress.
 
@@ -160,7 +160,7 @@ Open extension preferences (**快捷键 / Shortcuts**, **截图 / Screenshots**,
 | --- | --- |
 | Save directory | Shared by Pinshot PNGs and GIFs. Use an absolute path or `~/`, then click Apply. A blank field uses `general.save_dir` in `config.toml` (default `~/Pictures/Pinshots`). |
 | Filename prefix | Defaults to `pinshot`. Filenames include the local save time, such as `pinshot-20261121-214530.png`, with `-1`, `-2` suffixes on collision. |
-| Automatically save to disk | Off by default. When enabled, also exports pinned, annotated, and fullscreen captures. Explicit Save and GIF stopping always write to disk. |
+| Automatically save to disk | Off by default. When enabled, also exports copied, pinned, and fullscreen captures. Explicit Save and GIF stopping always write to disk. |
 | Screenshot completion notifications | Off by default. Controls success notifications for screenshot flows. |
 | On-pin text selection (offline OCR) | On by default. Toggle globally on the Screenshots page, or switch individual pins to drag-only mode from the context menu. |
 | Top-bar icon & style | Show or hide the GNOME top-bar icon and switch between the **color** logo (default) and **monochrome** symbolic icon. Applies immediately. |

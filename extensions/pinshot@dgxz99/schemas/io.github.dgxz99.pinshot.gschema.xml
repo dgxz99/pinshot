@@ -38,8 +38,8 @@
     <key name="selection-pin" type="as">
       <default>['p']</default>
     </key>
-    <key name="selection-edit" type="as">
-      <default>['e']</default>
+    <key name="annotation-preferences" type="s">
+      <default>'{}'</default>
     </key>
     <key name="clipboard-image-device-pixels" type="b">
       <default>true</default>

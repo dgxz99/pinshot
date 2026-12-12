@@ -8,7 +8,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {CANCEL_ACTION, createActionButton} from './actionIcons.js';
 import {CANCELLED_REGION, RegionSelector} from './regionSelector.js';
 import {initialRegionOnMonitor, toolbarPosition} from './selectionGeometry.js';
-import {OUTPUT_ACTIONS} from './selectionShortcuts.js';
+import {LONGSHOT_OUTPUT_ACTIONS} from './selectionShortcuts.js';
 
 const HUD_SPACE = 68;
 const MIN_EDGE = 32;
@@ -64,6 +64,19 @@ export class LongshotController {
 
     get active() {
         return this._session !== null;
+    }
+
+    get ending() {
+        return Boolean(this._session?.ending);
+    }
+
+    /** 若长截图已触发结束动作但调用方连接尚未完成异步断开，立即回收 HUD 与边框以便无缝衔接内置标注 */
+    finishEndingSession() {
+        if (this._session?.ending) {
+            this._close(this._session);
+            return true;
+        }
+        return false;
     }
 
     async select(owner, connection, geometry, initialRegion, mode) {
@@ -231,7 +244,7 @@ export class LongshotController {
         if (session.gif) {
             this._populateGifHud(session);
         } else {
-            session.buttons = OUTPUT_ACTIONS.map(action => {
+            session.buttons = LONGSHOT_OUTPUT_ACTIONS.map(action => {
                 const button = createActionButton('pinshot-longshot-action', action, () => this._act(session, action.id));
                 this._setButtonEnabled(button, action.id === 'cancel');
                 hud.add_child(button);

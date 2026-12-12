@@ -43,17 +43,17 @@ trait LongshotFrontend {
     fn longshot_action(&self, action: &str) -> zbus::Result<()>;
 }
 
-/// 录制已授权屏幕上的选区，并返回拼接图与用户最后选择的输出动作
+/// 录制已授权屏幕上的选区，并返回拼接图、用户最后选择的输出动作与绝对舞台选区坐标
 /// `choose_screen` 为真时，本次不恢复上次授权的显示器
 pub fn record_desktop(
     choose_screen: bool,
     initial_region: Option<StageRegion>,
     axis: ScrollAxis,
-) -> Result<Option<(Recording, ScreenshotAction)>> {
+) -> Result<Option<(Recording, ScreenshotAction, StageRegion)>> {
     let selection = ScreenSelection::from_choose(choose_screen);
     run_capture(Some(selection), async |connection, screen| {
         let monitor = screen.monitor;
-        let (x, y, width, height) = screen.logical_geometry()?;
+        let (mon_x, mon_y, mon_w, mon_h) = screen.logical_geometry()?;
         let frontend = LongshotFrontendProxy::new(connection)
             .await
             .map_err(|error| failure("连接 Pinshot 扩展", error))?;
@@ -65,10 +65,10 @@ pub fn record_desktop(
             (ScrollAxis::Horizontal, region) => {
                 let result = frontend
                     .select_longshot_with_axis(
-                        x,
-                        y,
-                        width,
-                        height,
+                        mon_x,
+                        mon_y,
+                        mon_w,
+                        mon_h,
                         region.unwrap_or_default(),
                         "horizontal",
                     )
@@ -83,20 +83,29 @@ pub fn record_desktop(
             }
             (ScrollAxis::Vertical, Some(region)) => {
                 frontend
-                    .select_longshot_region(x, y, width, height, region)
+                    .select_longshot_region(mon_x, mon_y, mon_w, mon_h, region)
                     .await
             }
-            (ScrollAxis::Vertical, None) => frontend.select_longshot(x, y, width, height).await,
+            (ScrollAxis::Vertical, None) => {
+                frontend.select_longshot(mon_x, mon_y, mon_w, mon_h).await
+            }
         };
-        let (x, y, width, height) = selection.map_err(|error| failure("准备长截图选区", error))?;
+        let (rx, ry, width, height) =
+            selection.map_err(|error| failure("准备长截图选区", error))?;
         if width == 0 || height == 0 {
             return Ok(None);
         }
+        let stage_region: StageRegion = (
+            mon_x.saturating_add(i32::try_from(rx).unwrap_or(i32::MAX)),
+            mon_y.saturating_add(i32::try_from(ry).unwrap_or(i32::MAX)),
+            i32::try_from(width).unwrap_or(i32::MAX),
+            i32::try_from(height).unwrap_or(i32::MAX),
+        );
         let mut recorder = Recorder::new(
             monitor,
             Some(LogicalRegion {
-                x,
-                y,
+                x: rx,
+                y: ry,
                 width,
                 height,
             }),
@@ -118,7 +127,9 @@ pub fn record_desktop(
                 } else {
                     ScreenshotAction::from_wire(args.action)?
                 };
-                recorder.finish().map(|recording| Some((recording, output)))
+                recorder
+                    .finish()
+                    .map(|recording| Some((recording, output, stage_region)))
             }
             result = publish_progress(&frontend, receiver) => {
                 result?;
@@ -141,7 +152,9 @@ pub fn record_desktop(
                 Ok(progress.flow())
             }) => {
                 result?;
-                recorder.finish().map(|recording| Some((recording, ScreenshotAction::Pin)))
+                recorder
+                    .finish()
+                    .map(|recording| Some((recording, ScreenshotAction::Pin, stage_region)))
             }
         }
     })

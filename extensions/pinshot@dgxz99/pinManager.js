@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {firePinshot, runPinshotAsync} from './coreRunner.js';
@@ -31,6 +32,7 @@ export class PinManager {
         this._userHidden = false;
         this._systemHidden = false;
         this._destroyed = false;
+        this._pendingPinTransition = null;
 
         this._container = new Clutter.Actor({
             name: 'pinshot-overlay-container',
@@ -77,6 +79,13 @@ export class PinManager {
             return this.updatePin(payload.id, payload);
         }
 
+        const pending = this._pendingPinTransition;
+        const matchesCreate = Boolean(
+            pending &&
+            !pending.expectedPinId &&
+            (!pending.expectedKind || pending.expectedKind === (payload.kind ?? 'screenshot'))
+        );
+        const overrideGeometry = matchesCreate ? (pending.overrideGeometry ?? null) : null;
         const pin = new PinActor(payload, this._config, {
             onRequestClose: id => this.closePin(id, {notifyCore: true}),
             onRaise: actorObj => this._raisePin(actorObj),
@@ -85,11 +94,16 @@ export class PinManager {
             onRequestDownloadOcrModels: () => this.downloadOcrModelsAndRetry(),
         }, {
             ocrEnabled: this._ocrEnabled,
+            overrideGeometry,
         });
 
         this._pins.set(payload.id, pin);
         this._container.add_child(pin.actor);
         this._syncFullscreenVisibility();
+        // 仅在目标贴图真实挂载后同帧撤掉过渡层，避免并发贴图误消费过渡状态
+        if (matchesCreate) {
+            this.clearPendingPinTransition({restoreHiddenPin: false});
+        }
         if (this._ocrEnabled) {
             this.enqueuePinOcr(payload.id);
         }
@@ -106,10 +120,61 @@ export class PinManager {
         }
         pin.updatePayload(payload);
         this._raisePin(pin);
+        const pending = this._pendingPinTransition;
+        if (pending && (!pending.expectedPinId || pending.expectedPinId === id)) {
+            this.clearPendingPinTransition({restoreHiddenPin: false});
+        }
         if (this._ocrEnabled) {
             this.enqueuePinOcr(id);
         }
         return true;
+    }
+
+    /**
+     * 托管截图贴出或原地更新贴图前的无缝占位层，直到目标贴图真实挂载或超时兜底清理
+     */
+    setPendingPinTransition(cleanup, {
+        hiddenPinId = null,
+        expectedPinId = null,
+        expectedKind = null,
+        overrideGeometry = null,
+        timeoutMs = 3500,
+    } = {}) {
+        this.clearPendingPinTransition();
+        if (this._destroyed || typeof cleanup !== 'function') {
+            return;
+        }
+        const timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+            this.clearPendingPinTransition({restoreHiddenPin: true});
+            return GLib.SOURCE_REMOVE;
+        });
+        this._pendingPinTransition = {
+            cleanup,
+            timeoutId,
+            hiddenPinId,
+            expectedPinId,
+            expectedKind,
+            overrideGeometry,
+        };
+    }
+
+    clearPendingPinTransition({restoreHiddenPin = true} = {}) {
+        const pending = this._pendingPinTransition;
+        if (!pending) {
+            return;
+        }
+        this._pendingPinTransition = null;
+        if (pending.timeoutId) {
+            GLib.Source.remove(pending.timeoutId);
+        }
+        try {
+            pending.cleanup();
+        } catch (err) {
+            console.warn(`[pinshot] 清理贴图无缝过渡层失败: ${err}`);
+        }
+        if (restoreHiddenPin && pending.hiddenPinId && !this._destroyed) {
+            this.setPinTemporaryHidden(pending.hiddenPinId, false);
+        }
     }
 
     setPinTemporaryHidden(id, hidden) {
@@ -122,6 +187,11 @@ export class PinManager {
         }
         pin.setTemporaryHidden(hidden);
         return true;
+    }
+
+    getPinEditAnchor(id) {
+        const pin = this._pins.get(id);
+        return pin ? pin.getEditAnchor() : null;
     }
 
     closePin(id, options = {}) {
@@ -256,7 +326,7 @@ export class PinManager {
         switch (key) {
         case Clutter.KEY_e:
             this._selectPin(null);
-            firePinshot(['internal', 'edit-satty', pin.id]);
+            firePinshot(['internal', 'edit-pin', pin.id]);
             break;
         case Clutter.KEY_t:
             this._selectPin(null);
@@ -436,6 +506,7 @@ export class PinManager {
             return;
         }
         this._destroyed = true;
+        this.clearPendingPinTransition({restoreHiddenPin: false});
         global.stage.disconnect(this._selectionSignalId);
         this._selectPin(null);
 

@@ -86,8 +86,6 @@ export class PinActor {
         this._lastTextClickTimeUs = 0;
         this._lastTextClickX = 0;
         this._lastTextClickY = 0;
-        this._copyPill = null;
-        this._copyPillClickId = 0;
 
         this._actorSignalIds = [];
         this._stageDragSignalId = 0;
@@ -125,7 +123,7 @@ export class PinActor {
             onRequestDownloadOcrModels: () => callbacks.onRequestDownloadOcrModels?.(),
         });
 
-        this._initGeometry(payload);
+        this._initGeometry(payload, options.overrideGeometry ?? null);
         this._loadFullTexture();
         this._applyOpacity(this._opacity);
         this._actorSignalIds = [
@@ -162,13 +160,7 @@ export class PinActor {
     }
 
     ownsActor(actor) {
-        if (!actor) {
-            return false;
-        }
-        if (actor === this.actor) {
-            return true;
-        }
-        return Boolean(this._copyPill && (actor === this._copyPill || this._copyPill.contains(actor)));
+        return Boolean(actor && actor === this.actor);
     }
 
     setOcrStatus(status) {
@@ -223,13 +215,12 @@ export class PinActor {
             return;
         }
         this._textSelection = all;
-        this._syncOcrOverlay(true);
+        this._syncOcrOverlay();
     }
 
     clearTextSelection() {
         this._stopTextSelect();
         this._textSelection = null;
-        this._hideCopyPill();
         this._ocrCanvas?.queue_repaint();
     }
 
@@ -347,7 +338,7 @@ export class PinActor {
             this.actor.x + prev.left - next.left,
             this.actor.y + prev.top - next.top
         );
-        this._syncOcrOverlay(Boolean(this._textSelection));
+        this._syncOcrOverlay();
     }
 
     _contentBox() {
@@ -371,11 +362,60 @@ export class PinActor {
 
     /**
      * 计算初始缩放与弹出位置：
-     * - 区域截图带原始选区坐标时，按 1:1 尺寸原位贴出（外框外扩抵消边框偏移）；
-     * - 其他来源（剪贴板、长图、历史恢复）超工作区 75% 时等比收敛并围绕指针居中。
+     * - 标注画布直接原位转贴图（overrideGeometry）：严格保持画布当前坐标与缩放比例；
+     * - 区域截图带原始选区坐标：按 1:1 尺寸原位贴出；
+     * - 长截图带原始录制坐标：贴合原录制位置并适屏缩放，不跳至屏幕中心或鼠标位置；
+     * - 其他来源（剪贴板、历史恢复）：超工作区 75% 时等比收敛并围绕指针居中。
      */
-    _initGeometry(payload) {
+    _initGeometry(payload, overrideGeometry = null) {
+        if (overrideGeometry && Number.isFinite(overrideGeometry.x) && Number.isFinite(overrideGeometry.y)) {
+            const monitorIndex = this._findMonitorIndexAt(overrideGeometry.x, overrideGeometry.y);
+            const workArea = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
+            const fitScale = Math.min(
+                1.0,
+                Math.max(120, workArea.width - 80) / this._baseWidth,
+                Math.max(120, workArea.height - 128) / this._baseHeight
+            );
+            const targetScale = Number(overrideGeometry.scale) > 0 ? Number(overrideGeometry.scale) : 1.0;
+            this._zoomMin = this.kind === 'longshot'
+                ? Math.min(this._config.min_scale, fitScale, targetScale)
+                : Math.min(this._config.min_scale, targetScale);
+            this._scale = targetScale;
+            const [w, h] = this._scaledSize();
+            const [outerX, outerY] = computeInPlaceOuterPosition(
+                overrideGeometry.x,
+                overrideGeometry.y,
+                this._borderInsets
+            );
+            const clamped = this._clampPositionToMonitors(outerX, outerY, w, h);
+            this.actor.set_size(w, h);
+            this.actor.set_position(clamped.x, clamped.y);
+            return;
+        }
+
         if (Number.isFinite(payload.initial_x) && Number.isFinite(payload.initial_y)) {
+            if (this.kind === 'longshot') {
+                const monitorIndex = this._findMonitorIndexAt(payload.initial_x, payload.initial_y);
+                const workArea = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
+                const availW = Math.max(120, workArea.width - 80);
+                const availH = Math.max(120, workArea.height - 128);
+                const fitScale = Math.min(1.0, availW / this._baseWidth, availH / this._baseHeight);
+                this._zoomMin = Math.min(this._config.min_scale, fitScale);
+                this._scale = Math.max(this._zoomMin, fitScale);
+                const [w, h] = this._scaledSize();
+                const [outerX, outerY] = computeInPlaceOuterPosition(
+                    payload.initial_x,
+                    payload.initial_y,
+                    this._borderInsets
+                );
+                const minX = workArea.x + 8;
+                const maxX = Math.max(minX, workArea.x + workArea.width - w - 8);
+                const minY = workArea.y + 8;
+                const maxY = Math.max(minY, workArea.y + workArea.height - h - 8);
+                this.actor.set_size(w, h);
+                this.actor.set_position(clamp(outerX, minX, maxX), clamp(outerY, minY, maxY));
+                return;
+            }
             this._zoomMin = this._config.min_scale;
             this._scale = 1.0;
             const [w, h] = this._scaledSize();
@@ -433,7 +473,6 @@ export class PinActor {
         if (button === Clutter.BUTTON_SECONDARY) {
             this._lastClickTimeUs = 0;
             this._lastTextClickTimeUs = 0;
-            this._hideCopyPill();
             this._callbacks?.onRaise?.(this);
             this._contextMenu.openAt(stageX, stageY);
             return Clutter.EVENT_STOP;
@@ -455,7 +494,7 @@ export class PinActor {
                     const word = selectWordAt(this._ocrDoc, hit.lineIndex, hit.charIndex);
                     if (word) {
                         this._textSelection = word;
-                        this._syncOcrOverlay(true);
+                        this._syncOcrOverlay();
                     }
                     return Clutter.EVENT_STOP;
                 }
@@ -499,7 +538,6 @@ export class PinActor {
         this._selectingText = true;
         this._selectAnchor = anchor;
         this._textSelection = null;
-        this._hideCopyPill();
         this._ocrCanvas?.queue_repaint();
         this.actor.set_cursor_type(Clutter.CursorType.TEXT);
 
@@ -525,11 +563,7 @@ export class PinActor {
             if (type === Clutter.EventType.BUTTON_RELEASE &&
                 event.get_button() === Clutter.BUTTON_PRIMARY) {
                 this._stopTextSelect();
-                if (this._textSelection) {
-                    this._syncOcrOverlay(true);
-                } else {
-                    this._ocrCanvas?.queue_repaint();
-                }
+                this._syncOcrOverlay();
                 return Clutter.EVENT_STOP;
             }
             return Clutter.EVENT_PROPAGATE;
@@ -580,92 +614,8 @@ export class PinActor {
         }
     }
 
-    _syncOcrOverlay(showPill = false) {
+    _syncOcrOverlay() {
         this._ocrCanvas?.queue_repaint();
-        if (!showPill || !this._ocrDoc || !this._textSelection || this._mini || this._ghost ||
-            this._tempHidden || this._fullscreenHidden) {
-            this._hideCopyPill();
-            return;
-        }
-        const box = this._contentBox();
-        const rects = computeSelectionRects(this._ocrDoc, this._textSelection, box.width, box.height);
-        if (rects.length === 0) {
-            this._hideCopyPill();
-            return;
-        }
-        this._showCopyPill(rects, box);
-    }
-
-    _showCopyPill(rects, contentBox = null) {
-        if (this._destroyed) {
-            return;
-        }
-        const box = contentBox ?? this._contentBox();
-        if (!this._copyPill) {
-            this._copyPill = new St.Button({
-                label: '复制',
-                style_class: 'pinshot-ocr-copy-pill',
-                reactive: true,
-                can_focus: false,
-            });
-            this._copyPillClickId = this._copyPill.connect('clicked', () => {
-                this.copySelectedText();
-            });
-            Main.layoutManager.uiGroup.add_child(this._copyPill);
-        }
-
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        for (const r of rects) {
-            minX = Math.min(minX, r.x);
-            minY = Math.min(minY, r.y);
-            maxX = Math.max(maxX, r.x + r.width);
-            maxY = Math.max(maxY, r.y + r.height);
-        }
-
-        const stageMinX = box.x + minX;
-        const stageMaxX = box.x + maxX;
-        const stageMinY = box.y + minY;
-        const stageMaxY = box.y + maxY;
-
-        this._copyPill.show();
-        Main.layoutManager.uiGroup.set_child_above_sibling(this._copyPill, null);
-        const [, natW] = this._copyPill.get_preferred_width(-1);
-        const [, natH] = this._copyPill.get_preferred_height(-1);
-        const pillW = Math.max(44, Math.ceil(natW));
-        const pillH = Math.max(26, Math.ceil(natH));
-
-        const monitorIndex = this._findMonitorIndexAt((stageMinX + stageMaxX) / 2, (stageMinY + stageMaxY) / 2);
-        const workArea = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
-        const margin = 8;
-
-        let x = Math.round((stageMinX + stageMaxX - pillW) / 2);
-        let y = Math.round(stageMinY - pillH - margin);
-        if (y < workArea.y + 4) {
-            y = Math.round(stageMaxY + margin);
-        }
-        x = clamp(x, workArea.x + 4, workArea.x + Math.max(4, workArea.width - pillW - 4));
-        y = clamp(y, workArea.y + 4, workArea.y + Math.max(4, workArea.height - pillH - 4));
-        this._copyPill.set_position(x, y);
-    }
-
-    _hideCopyPill() {
-        if (!this._copyPill) {
-            return;
-        }
-        if (this._copyPillClickId) {
-            try {
-                this._copyPill.disconnect(this._copyPillClickId);
-            } catch (err) {
-                console.warn(`[pinshot] 断开复制按钮信号失败: ${err}`);
-            }
-            this._copyPillClickId = 0;
-        }
-        this._copyPill.get_parent()?.remove_child(this._copyPill);
-        this._copyPill.destroy();
-        this._copyPill = null;
     }
 
     _startDrag(stageX, stageY) {
@@ -784,7 +734,7 @@ export class PinActor {
 
         this.actor.set_size(newOuterW, newOuterH);
         this.actor.set_position(clamped.x, clamped.y);
-        this._syncOcrOverlay(Boolean(this._textSelection));
+        this._syncOcrOverlay();
     }
 
     /**
@@ -909,7 +859,7 @@ export class PinActor {
     }
 
     /**
-     * 原地替换贴图图像内容（用于 satty 标注回流等场景）
+     * 原地替换贴图图像内容（用于内置标注回流等场景）
      */
     updatePayload(payload) {
         if (this._destroyed) {
@@ -970,6 +920,25 @@ export class PinActor {
         const cx = this.actor.x + this.actor.width / 2;
         const cy = this.actor.y + this.actor.height / 2;
         return this._findMonitorIndexAt(cx, cy);
+    }
+
+    /**
+     * 返回不含视觉外框的图像内容区屏幕坐标与当前缩放，供内置标注原位精准对齐
+     */
+    getEditAnchor() {
+        if (this._destroyed || !this.actor) {
+            return null;
+        }
+        const box = this._contentBox();
+        return {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            scale: this._scale,
+            mini: this._mini,
+            monitorIndex: this.getMonitorIndex(),
+        };
     }
 
     /**
@@ -1126,7 +1095,6 @@ export class PinActor {
         this._destroyed = true;
         this._stopDrag();
         this._stopTextSelect();
-        this._hideCopyPill();
         this._ocrDoc = null;
         this._textSelection = null;
 

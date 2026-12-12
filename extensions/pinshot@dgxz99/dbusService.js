@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
+import {PinshotImageAnnotator} from './imageAnnotator.js';
 import {LongshotController} from './longshot.js';
 import {PinshotScreenshot, nativeScreenshotActive} from './screenshot.js';
 
@@ -157,6 +158,12 @@ const FRONTEND_IFACE_XML = `
       <arg type="s" direction="out" name="filename_prefix"/>
       <arg type="b" direction="out" name="notify"/>
     </method>
+    <method name="EditImage">
+      <arg type="s" direction="in" name="input_path"/>
+      <arg type="h" direction="in" name="output_fd"/>
+      <arg type="s" direction="in" name="options_json"/>
+      <arg type="s" direction="out" name="action"/>
+    </method>
   </interface>
 </node>
 `;
@@ -168,7 +175,8 @@ export class PinshotDbusService {
     constructor(pinManager, settings) {
         this._pinManager = pinManager;
         this._settings = settings;
-        this._screenshot = new PinshotScreenshot(settings);
+        this._screenshot = new PinshotScreenshot(settings, pinManager);
+        this._annotator = new PinshotImageAnnotator(pinManager, settings);
         this._longshot = new LongshotController(pinManager, (owner, action) => {
             Gio.DBus.session.emit_signal(owner, FRONTEND_OBJECT_PATH, FRONTEND_INTERFACE_NAME,
                 'LongshotAction', new GLib.Variant('(s)', [action]));
@@ -195,6 +203,7 @@ export class PinshotDbusService {
             () => {
                 this._longshot.destroy();
                 this._screenshot.destroy();
+                this._annotator.destroy();
                 console.warn(`[pinshot] D-Bus 服务名丢失: ${FRONTEND_BUS_NAME}`);
             }
         );
@@ -308,8 +317,8 @@ export class PinshotDbusService {
 
     async PrepareGifAsync([region, frameRates, defaultRate], invocation) {
         try {
-            if (this._screenshot.active || nativeScreenshotActive()) {
-                throw new Error('请先完成或取消当前截图或录屏');
+            if (this._screenshot.active || this._annotator.active || nativeScreenshotActive()) {
+                throw new Error('请先完成或取消当前截图、标注或录屏');
             }
             if (frameRates.length > 8 || !frameRates.includes(defaultRate) || frameRates.some(rate => rate < 1 || rate > 30)) {
                 throw new Error('无效的 GIF 帧率选项');
@@ -333,8 +342,8 @@ export class PinshotDbusService {
 
     async _selectLongshot(geometry, initialRegion, mode, invocation) {
         try {
-            if (this._screenshot.active || nativeScreenshotActive()) {
-                throw new Error('请先完成或取消当前截图或录屏');
+            if (this._screenshot.active || this._annotator.active || nativeScreenshotActive()) {
+                throw new Error('请先完成或取消当前截图、标注或录屏');
             }
             const rect = await this._longshot.select(invocation.get_sender(), invocation.get_connection(),
                 geometry, initialRegion, mode);
@@ -361,8 +370,8 @@ export class PinshotDbusService {
     async CaptureFullscreenAsync([handle], invocation) {
         let stream;
         try {
-            if (this._longshot.active) {
-                throw new Error('请先完成或取消当前录制');
+            if (this._longshot.active || this._annotator.active) {
+                throw new Error('请先完成或取消当前标注或录制');
             }
             const fd = this._takeUnixFd(invocation, handle, '截图请求缺少有效的输出文件描述符');
             stream = GioUnix.OutputStream.new(fd, true);
@@ -395,8 +404,8 @@ export class PinshotDbusService {
 
     async _captureScreenshot(handle, defaultAction, options, replyType, invocation) {
         try {
-            if (this._longshot.active) {
-                throw new Error('请先完成或取消当前录制');
+            if (this._longshot.active || this._annotator.active) {
+                throw new Error('请先完成或取消当前标注或录制');
             }
             const fd = this._takeUnixFd(invocation, handle, '截图请求缺少有效的输出文件描述符');
             const stream = GioUnix.OutputStream.new(fd, true);
@@ -418,12 +427,40 @@ export class PinshotDbusService {
         }
     }
 
+    async EditImageAsync([inputPath, handle, optionsJson], invocation) {
+        let stream;
+        try {
+            const options = optionsJson ? JSON.parse(optionsJson) : {};
+            if (options.mode === 'longshot' && this._longshot.ending) {
+                this._longshot.finishEndingSession();
+            }
+            if (this._screenshot.active || this._longshot.active || this._annotator.active || nativeScreenshotActive()) {
+                throw new Error('请先完成或取消当前截图、标注或录制');
+            }
+            const fd = this._takeUnixFd(invocation, handle, '标注请求缺少有效的输出文件描述符');
+            stream = GioUnix.OutputStream.new(fd, true);
+            const action = await this._annotator.editImage(
+                inputPath,
+                stream,
+                options,
+                invocation.get_sender(),
+                invocation.get_connection()
+            );
+            invocation.return_value(new GLib.Variant('(s)', [action ?? '']));
+        } catch (error) {
+            invocation.return_dbus_error(`${FRONTEND_INTERFACE_NAME}.EditFailed`, error.message);
+        } finally {
+            stream?.close(null);
+        }
+    }
+
     /**
      * 注销 D-Bus 对象并释放总线服务名
      */
     destroy() {
         this._longshot.destroy();
         this._screenshot.destroy();
+        this._annotator.destroy();
         if (this._dbusImpl) {
             try {
                 this._dbusImpl.unexport();

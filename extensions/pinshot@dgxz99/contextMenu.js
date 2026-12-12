@@ -90,8 +90,8 @@ export class PinContextMenu {
             });
         }
 
-        this._menu.addAction('标注编辑 (satty)', () => {
-            firePinshot(['internal', 'edit-satty', pin.id]);
+        this._menu.addAction('标注编辑', () => {
+            firePinshot(['internal', 'edit-pin', pin.id]);
         });
 
         this._menu.addAction('保存原图', () => {

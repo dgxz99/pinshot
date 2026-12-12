@@ -1,15 +1,20 @@
-/** 普通截图与录制工具条共用输出动作和顺序；仅带设置键的动作可绑定框选快捷键 */
-export const OUTPUT_ACTIONS = [
-    {id: 'edit', key: 'selection-edit', label: '标注'},
+/** 区域截图输出动作（标注工具已原地并入主工具条，仅带设置键的动作可绑定框选快捷键） */
+export const CAPTURE_OUTPUT_ACTIONS = [
     {id: 'pin', key: 'selection-pin', label: '贴图'},
     {id: 'save', label: '保存'},
     {id: 'cancel', label: '取消'},
     {id: 'copy', key: 'selection-copy', label: '复制'},
 ];
 
-export const SELECTION_ACTIONS = OUTPUT_ACTIONS.filter(({key}) => key);
+/** 滚动长截图录制 HUD 输出动作（录完后可进入内置标注画布） */
+export const LONGSHOT_OUTPUT_ACTIONS = [
+    {id: 'edit', label: '标注'},
+    ...CAPTURE_OUTPUT_ACTIONS,
+];
 
-/** 解析 GTK 加速键格式中的框选按键；Enter 和 Esc 专用于确认与取消 */
+export const SELECTION_ACTIONS = CAPTURE_OUTPUT_ACTIONS.filter(({key}) => key);
+
+/** 解析 GTK 加速键格式中的框选按键；Enter 和 Esc 专用于确认与取消，数字键 1-8 专用于标注工具 */
 export function parseSelectionShortcut(accelerator) {
     const match = /^((?:<(?:control|ctrl|primary|shift)>)*)([a-z]|F(?:[1-9]|1[0-2]))$/i.exec(accelerator);
     if (!match) {

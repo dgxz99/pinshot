@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter';
+import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -7,11 +8,13 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {CANCEL_ACTION} from './actionIcons.js';
+import {samplePixbufColor, samplePixbufGrid} from './annotationColor.js';
+import {composeRegionAnnotationsToPngBytes, finishSurface, pngBytesToSurface} from './annotationRenderer.js';
 import {runPinshotAsync} from './coreRunner.js';
 import {computeCropPixelRect} from './pinGeometry.js';
 import {CANCELLED_REGION, RegionSelector} from './regionSelector.js';
 import {clipRectToBounds, dedupeSnapTargets, panelRectsFromWorkArea} from './selectionGeometry.js';
-import {OUTPUT_ACTIONS, parseSelectionShortcut, SELECTION_ACTIONS} from './selectionShortcuts.js';
+import {CAPTURE_OUTPUT_ACTIONS, parseSelectionShortcut, SELECTION_ACTIONS} from './selectionShortcuts.js';
 
 Gio._promisify(Gio.OutputStream.prototype, 'splice_async');
 
@@ -96,8 +99,9 @@ export function nativeScreenshotActive() {
 
 /** 用单张冻结画面框选并写入调用方的临时流，不接管 GNOME 原生截图 */
 export class PinshotScreenshot {
-    constructor(settings) {
+    constructor(settings, pinManager = null) {
         this._settings = settings;
+        this._pinManager = pinManager;
         this._session = null;
     }
 
@@ -106,8 +110,10 @@ export class PinshotScreenshot {
     }
 
     async capture(stream, owner, connection, defaultAction, {offeredActions = [], offerSave}) {
-        const initial = SELECTION_ACTIONS.find(({id}) => id === defaultAction);
-        if (!initial && defaultAction !== null) {
+        const isCompatEdit = defaultAction === 'edit';
+        const effectiveDefaultAction = isCompatEdit ? 'pin' : defaultAction;
+        const initial = SELECTION_ACTIONS.find(({id}) => id === effectiveDefaultAction);
+        if (!initial && effectiveDefaultAction !== null) {
             throw new Error('无效的截图默认动作');
         }
         const longshotActions = LONGSHOT_ACTIONS.filter(({id}) => offeredActions.includes(id));
@@ -121,7 +127,7 @@ export class PinshotScreenshot {
             actions.push(GIF_ACTION);
         }
         if (initial) {
-            for (const action of OUTPUT_ACTIONS) {
+            for (const action of CAPTURE_OUTPUT_ACTIONS) {
                 if (action.id === 'save' && !offerSave) {
                     continue;
                 }
@@ -137,12 +143,17 @@ export class PinshotScreenshot {
         if (Main.sessionMode.isLocked) {
             return CANCELLED;
         }
+        this._pinManager?.clearPendingPinTransition();
         const session = {
             selector: null,
             cancellable: new Gio.Cancellable(),
             detectCancellable: new Gio.Cancellable(),
         };
         this._session = session;
+        let handoffRegistered = false;
+        let localHandoffCleanup = null;
+        let fullSurfacePromise = null;
+        let pixelSamplerPromise = null;
         try {
             session.watch = Gio.bus_watch_name_on_connection(connection, owner, Gio.BusNameWatcherFlags.NONE,
                 null, () => this._cancel(session));
@@ -159,9 +170,46 @@ export class PinshotScreenshot {
             if (session.cancellable.is_cancelled() || nativeScreenshotActive()) {
                 return CANCELLED;
             }
+            const getMosaicBaseSurfaceAsync = () => {
+                if (!fullSurfacePromise) {
+                    fullSurfacePromise = this._textureToCairoSurface(
+                        content.get_texture(),
+                        0,
+                        0,
+                        content.get_texture().get_width(),
+                        content.get_texture().get_height(),
+                        scale
+                    ).catch(err => {
+                        fullSurfacePromise = null;
+                        throw err;
+                    });
+                }
+                return fullSurfacePromise;
+            };
+            const getPixelSamplerAsync = () => {
+                if (!pixelSamplerPromise) {
+                    pixelSamplerPromise = this._createTexturePixelSamplerAsync(
+                        content.get_texture(),
+                        scale,
+                        session.cancellable
+                    ).catch(err => {
+                        pixelSamplerPromise = null;
+                        throw err;
+                    });
+                }
+                return pixelSamplerPromise;
+            };
             session.selector = new RegionSelector({x: 0, y: 0, width, height}, {
                 name: 'pinshot-screenshot-selector', background: content, actions,
-                defaultAction: defaultAction ?? 'confirm', windowTargets, monitorTargets,
+                defaultAction: effectiveDefaultAction ?? 'confirm', windowTargets, monitorTargets,
+                annotation: initial ? {
+                    enabled: true,
+                    initialTool: isCompatEdit,
+                    settings: this._settings,
+                    scale,
+                    getMosaicBaseSurfaceAsync,
+                    getPixelSamplerAsync,
+                } : null,
             });
             // 零延迟先打开窗口级框选，同时后台异步仅对应用窗口跑视觉子区域检测并无缝合入悬停候选栈
             if (appWindows.length > 0) {
@@ -175,18 +223,42 @@ export class PinshotScreenshot {
             if (!selection || session.cancellable.is_cancelled()) {
                 return CANCELLED;
             }
-            const {rect, action} = selection;
+            const {rect, action, scene, handoffCleanup} = selection;
+            if (typeof handoffCleanup === 'function') {
+                if (this._pinManager) {
+                    this._pinManager.setPendingPinTransition(handoffCleanup, {expectedKind: 'screenshot'});
+                    handoffRegistered = true;
+                } else {
+                    localHandoffCleanup = handoffCleanup;
+                }
+            }
             if (action === GIF_ACTION.id || longshotActions.some(({id}) => id === action)) {
                 return [0, action, rect];
             }
-            await this._writeSelection(content.get_texture(), scale, rect, stream, session.cancellable);
-            return session.cancellable.is_cancelled() ? CANCELLED : [scale, action, rect];
+            if (scene?.hasAnnotations) {
+                await this._writeAnnotatedSelection(content.get_texture(), scale, rect, scene, stream, session.cancellable);
+            } else {
+                await this._writeSelection(content.get_texture(), scale, rect, stream, session.cancellable);
+            }
+            if (session.cancellable.is_cancelled()) {
+                if (handoffRegistered) {
+                    this._pinManager?.clearPendingPinTransition();
+                }
+                return CANCELLED;
+            }
+            return [scale, action, rect];
         } catch (error) {
+            if (handoffRegistered) {
+                this._pinManager?.clearPendingPinTransition();
+            }
             if (session.cancellable.is_cancelled()) {
                 return CANCELLED;
             }
             throw error;
         } finally {
+            fullSurfacePromise = null;
+            pixelSamplerPromise = null;
+            localHandoffCleanup?.();
             this._cancel(session);
             if (session.watch) {
                 Gio.bus_unwatch_name(session.watch);
@@ -209,6 +281,7 @@ export class PinshotScreenshot {
         if (Main.sessionMode.isLocked) {
             return 0;
         }
+        this._pinManager?.clearPendingPinTransition();
         const monitor = Main.layoutManager.currentMonitor ?? Main.layoutManager.primaryMonitor;
         if (!monitor) {
             throw new Error('无法定位当前显示器');
@@ -261,6 +334,84 @@ export class PinshotScreenshot {
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => flash.destroy(),
         });
+    }
+
+    async _textureToCairoSurface(texture, left, top, width, height, scale) {
+        const memory = Gio.MemoryOutputStream.new_resizable();
+        try {
+            await Shell.Screenshot.composite_to_stream(texture, left, top, width, height,
+                scale, null, 0, 0, 1, memory);
+        } finally {
+            memory.close(null);
+        }
+        return pngBytesToSurface(memory.steal_as_bytes());
+    }
+
+    /** 基于当前冻结全屏纹理异步构建 O(1) 像素采样器，避免阻塞 GNOME Shell 主循环 */
+    async _createTexturePixelSamplerAsync(texture, scale, cancellable = null) {
+        const memory = Gio.MemoryOutputStream.new_resizable();
+        try {
+            await Shell.Screenshot.composite_to_stream(
+                texture, 0, 0, texture.get_width(), texture.get_height(),
+                scale, null, 0, 0, 1, memory
+            );
+        } finally {
+            memory.close(null);
+        }
+        const input = Gio.MemoryInputStream.new_from_bytes(memory.steal_as_bytes());
+        let pixbuf;
+        try {
+            pixbuf = await new Promise((resolve, reject) => {
+                GdkPixbuf.Pixbuf.new_from_stream_async(input, cancellable, (_src, res) => {
+                    try {
+                        resolve(GdkPixbuf.Pixbuf.new_from_stream_finish(res));
+                    } catch (err) {
+                        reject(err);
+                    }
+                });
+            });
+        } finally {
+            input.close(null);
+        }
+        const pixels = pixbuf.get_pixels();
+        const width = pixbuf.get_width();
+        const height = pixbuf.get_height();
+        const rowstride = pixbuf.get_rowstride();
+        const channels = pixbuf.get_n_channels();
+        const safeScale = scale > 0 ? scale : 1.0;
+        return {
+            sampleAt(stageX, stageY) {
+                const px = Math.round(stageX * safeScale);
+                const py = Math.round(stageY * safeScale);
+                const color = samplePixbufColor(pixels, width, height, rowstride, channels, px, py);
+                if (!color) {
+                    return null;
+                }
+                const grid = samplePixbufGrid(pixels, width, height, rowstride, channels, px, py, 5);
+                return {...color, grid};
+            },
+        };
+    }
+
+    /** 含标注选区按精确物理像素合成 PNG 后异步写入 D-Bus 输出流 */
+    async _writeAnnotatedSelection(texture, scale, rect, scene, stream, cancellable) {
+        const texW = texture.get_width();
+        const texH = texture.get_height();
+        const crop = computeCropPixelRect(rect, scale, texW, texH);
+        if (!crop) {
+            throw new Error('截图选区超出冻结画面');
+        }
+        const baseSurface = await this._textureToCairoSurface(
+            texture, crop.left, crop.top, crop.width, crop.height, scale
+        );
+        let pngBytes;
+        try {
+            pngBytes = composeRegionAnnotationsToPngBytes(baseSurface, rect, scale, texW, texH, scene);
+        } finally {
+            finishSurface(baseSurface);
+        }
+        const input = Gio.MemoryInputStream.new_from_bytes(pngBytes);
+        await stream.splice_async(input, Gio.OutputStreamSpliceFlags.CLOSE_SOURCE, GLib.PRIORITY_DEFAULT, cancellable);
     }
 
     /** Surface 与 stage 共用原点，就近对齐物理像素并限制在纹理内 */

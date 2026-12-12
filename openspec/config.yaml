@@ -6,11 +6,11 @@ schema: vibe-light
 # store: <your-store-id>
 
 context: |
-  项目定位: 面向 GNOME Shell 50 / 51（Wayland）的轻量级截图、非窗口桌面贴图（含离线 PP-OCRv5 划词选字与富文本代码卡片）、滚动长截图、GIF 录制与可选 Satty 标注工具；采用「GNOME Shell 扩展前端 + 按需运行的 Rust CLI/Core」分离架构，经会话 D-Bus Frontend1 通信，无常驻后台守护进程，不接管 GNOME 原生截图或其他应用的全局 Ctrl+C。
+  项目定位: 面向 GNOME Shell 50 / 51（Wayland）的轻量级截图、内置无窗口原地标注、非窗口桌面贴图（含离线 PP-OCRv5 划词选字与富文本代码卡片）、滚动长截图与 GIF 录制工具；采用「GNOME Shell 扩展前端 + 按需运行的 Rust CLI/Core」分离架构，经会话 D-Bus Frontend1 通信，无常驻后台守护进程，不接管 GNOME 原生截图或其他应用的全局 Ctrl+C。
   技术栈:
     - Rust Workspace（Edition 2024，crates/pinshot-core + crates/pinshot-cli，可选特性 longshot、ocr）
     - GNOME Shell 50 / 51 扩展（GJS ESM，extensions/pinshot@dgxz99/，GSettings XML Schema）
-    - 系统集成与运行依赖: Session D-Bus (zbus)、ScreenCast Portal (ashpd)、PipeWire + GStreamer (core/app/video)、wl-clipboard、pango-view、pure-onnx-ocr、可选 satty / notify-send
+    - 系统集成与运行依赖: Session D-Bus (zbus)、ScreenCast Portal (ashpd)、PipeWire + GStreamer (core/app/video)、wl-clipboard、pango-view、pure-onnx-ocr、可选 notify-send
     - 校验与测试工具: Cargo (rustfmt/clippy/test)、Node.js 22+ (node:test)、glib-compile-schemas、desktop-file-validate、Bash
   常用命令:
     - 开发构建（全特性）: cargo build --all-features

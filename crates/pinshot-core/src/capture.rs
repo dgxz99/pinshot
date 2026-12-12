@@ -1,9 +1,11 @@
 use std::fs;
-use std::io::{ErrorKind, Read, Seek};
+use std::io::{ErrorKind, Read, Seek, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
 use image::ImageFormat;
+use serde::Serialize;
 
 use crate::config::{Config, expand_tilde};
 use crate::dbus_client::FrontendClient;
@@ -70,6 +72,8 @@ pub struct CapturedImage {
     pub source_scale: f64,
     /// 原始选区左上角逻辑坐标，贴图时用于原位显示
     pub initial_position: Option<(i32, i32)>,
+    /// 原始录制或框选区域的完整逻辑矩形 `(x, y, width, height)`，供内置标注与原位贴图统一锚定
+    pub anchor_rect: Option<StageRegion>,
 }
 
 /// 扩展首选项中的 Pinshot 截图输出策略
@@ -202,6 +206,7 @@ pub fn capture_fullscreen(frontend: &FrontendClient) -> Result<Option<CapturedIm
         png_bytes,
         source_scale,
         initial_position: None,
+        anchor_rect: None,
     }))
 }
 
@@ -250,13 +255,87 @@ pub fn capture_interactive_region(
         .map_err(|err| PinshotError::io(&temp_dir, err))?;
     file.read_to_end(&mut png_bytes)
         .map_err(|err| PinshotError::io(&temp_dir, err))?;
-    let initial_position = (region.2 > 0 && region.3 > 0).then_some((region.0, region.1));
+    let anchor_rect = (region.2 > 0 && region.3 > 0).then_some(region);
+    let initial_position = anchor_rect.map(|(x, y, _, _)| (x, y));
     Ok(Some(ScreenshotSelection::Image(CapturedImage {
         action,
         png_bytes,
         source_scale,
         initial_position,
+        anchor_rect,
     })))
+}
+
+/// 内置无窗口标注画布打开模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditImageMode {
+    Pin,
+    Longshot,
+}
+
+/// 传递给前端 `EditImage` 的上下文选项
+#[derive(Debug, Serialize)]
+pub struct EditImageOptions<'a> {
+    pub mode: EditImageMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin_id: Option<&'a str>,
+    pub source_scale: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_rect: Option<[i32; 4]>,
+}
+
+/// 前端内置标注画布确认后的合成输出
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditedImage {
+    pub action: String,
+    pub png_bytes: Vec<u8>,
+}
+
+/// 调用前端内置标注画布编辑指定 PNG 文件；返回 `None` 表示用户取消
+pub fn edit_image_via_frontend(
+    frontend: &FrontendClient,
+    input_path: &Path,
+    options: &EditImageOptions<'_>,
+) -> Result<Option<EditedImage>> {
+    let temp_dir = std::env::temp_dir();
+    let mut output = tempfile::tempfile().map_err(|err| PinshotError::io(&temp_dir, err))?;
+    let options_json = serde_json::to_string(options)?;
+    let action = frontend.edit_image(input_path, &output, &options_json)?;
+    if action.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut raw = Vec::new();
+    output
+        .rewind()
+        .map_err(|err| PinshotError::io(&temp_dir, err))?;
+    output
+        .read_to_end(&mut raw)
+        .map_err(|err| PinshotError::io(&temp_dir, err))?;
+    let png_bytes = ensure_png_bytes(&raw)?;
+    Ok(Some(EditedImage { action, png_bytes }))
+}
+
+/// 将内存 PNG 写入 0600 临时文件后交由前端内置画布标注，退出时自动清理临时文件
+pub fn edit_png_bytes_via_frontend(
+    frontend: &FrontendClient,
+    png_bytes: &[u8],
+    options: &EditImageOptions<'_>,
+) -> Result<Option<EditedImage>> {
+    let temp_dir = std::env::temp_dir();
+    let mut temp = tempfile::Builder::new()
+        .prefix("pinshot-edit-")
+        .suffix(".png")
+        .tempfile()
+        .map_err(|err| PinshotError::io(&temp_dir, err))?;
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o600))
+        .map_err(|err| PinshotError::io(temp.path(), err))?;
+    temp.write_all(png_bytes)
+        .map_err(|err| PinshotError::io(temp.path(), err))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|err| PinshotError::io(temp.path(), err))?;
+    edit_image_via_frontend(frontend, temp.path(), options)
 }
 
 /// 确保图像字节流为标准 PNG（已是 PNG 时零重编码开销直接复用）

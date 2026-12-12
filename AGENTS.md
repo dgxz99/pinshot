@@ -5,7 +5,7 @@
 ## 项目概览
 
 - **项目名称**：`pinshot`
-- **项目定位**：面向 GNOME Shell 50 / 51（Wayland）的轻量级截图、非窗口桌面贴图（含离线 PP-OCRv5 划词与富文本代码卡片）、滚动长截图、GIF 录制与可选 Satty 标注工具；采用「GNOME Shell 扩展前端 + 按需运行的 Rust CLI/Core + Session D-Bus `Frontend1`」分离架构，无常驻后台守护进程
+- **项目定位**：面向 GNOME Shell 50 / 51（Wayland）的轻量级截图、非窗口桌面贴图（含离线 PP-OCRv5 划词与富文本代码卡片）、滚动长截图、GIF 录制与内置无窗口原地标注工具；采用「GNOME Shell 扩展前端 + 按需运行的 Rust CLI/Core + Session D-Bus `Frontend1`」分离架构，无常驻后台守护进程
 - **技术栈**：Rust Workspace（Edition 2024，`crates/pinshot-core` + `crates/pinshot-cli`，可选特性 `longshot`、`ocr`）+ GNOME Shell 50 / 51 扩展（GJS ESM、`extensions/pinshot@dgxz99/`、GSettings）+ Node.js 22+（扩展逻辑单测）
 - **工作流资产根**：`openspec/`（默认 Schema：`vibe-light`）
 

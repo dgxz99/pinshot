@@ -7,7 +7,7 @@ const ICON_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('i
 export const CANCEL_ACTION = {id: 'cancel', label: '取消'};
 
 /** 从扩展自身目录加载，不依赖宿主系统安装了哪套图标主题 */
-export function createActionButton(prefix, {id, label, icon = id}, clicked, {showLabel = false} = {}) {
+export function createActionButton(prefix, {id, label, icon = id}, clicked, {showLabel = false, canFocus = showLabel} = {}) {
     const gicon = new Gio.FileIcon({file: ICON_DIR.get_child(`${icon}-symbolic.svg`)});
     const image = new St.Icon({icon_size: 16, gicon});
     let child = image;
@@ -20,7 +20,7 @@ export function createActionButton(prefix, {id, label, icon = id}, clicked, {sho
         name: `${prefix}-${id}`,
         child,
         style_class: 'pinshot-action-button',
-        can_focus: showLabel,
+        can_focus: canFocus,
         reactive: true,
         track_hover: true,
     });

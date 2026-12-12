@@ -139,7 +139,6 @@ pkg_name_for() {
         pacman:gst-base) echo "gst-plugins-base" ;;
         dnf:gst-base)   echo "gstreamer1-plugins-base" ;;
         zypper:gst-base) echo "gstreamer-plugins-base" ;;
-        *:satty)        echo "satty" ;;
     esac
 }
 
@@ -202,16 +201,6 @@ install_pkgs_quiet() {
     return 1
 }
 
-pkg_exists_in_repo() {
-    case "$PKG_MGR" in
-        apt)    apt-cache show "$1" >/dev/null 2>&1 ;;
-        pacman) pacman -Si "$1" >/dev/null 2>&1 ;;
-        dnf)    dnf info "$1" >/dev/null 2>&1 ;;
-        zypper) zypper info "$1" >/dev/null 2>&1 ;;
-        *)      return 1 ;;
-    esac
-}
-
 ensure_runtime_deps() {
     local missing=() keys=()
     if ! command -v wl-copy >/dev/null 2>&1 || ! command -v wl-paste >/dev/null 2>&1; then
@@ -254,81 +243,6 @@ ensure_runtime_deps() {
         exit 1
     fi
     echo "[pinshot] 运行依赖安装完成"
-}
-
-install_satty_from_release() {
-    local arch satty_tmp archive_path url satty_bin check_err=""
-    arch="$(uname -m)"
-    satty_tmp="$(mktemp -d)"
-    archive_path="${satty_tmp}/satty.tar.gz"
-    url="https://github.com/Satty-org/Satty/releases/latest/download/satty-${arch}-unknown-linux-gnu.tar.gz"
-
-    if ! curl -fsSL "$url" -o "$archive_path" 2>/dev/null; then
-        url="$(curl -fsSL "https://api.github.com/repos/Satty-org/Satty/releases/latest" 2>/dev/null \
-            | grep -oE "https://[^\"]+${arch}[^\"]*linux[^\"]*\.tar\.gz" | head -n 1 || true)"
-        if [[ -z "$url" ]] || ! curl -fsSL "$url" -o "$archive_path" 2>/dev/null; then
-            rm -rf "$satty_tmp"
-            return 1
-        fi
-    fi
-
-    if ! tar -xzf "$archive_path" -C "$satty_tmp" 2>/dev/null; then
-        rm -rf "$satty_tmp"
-        return 1
-    fi
-    satty_bin="$(find "$satty_tmp" -type f -name satty | head -n 1)"
-    if [[ -z "$satty_bin" ]]; then
-        rm -rf "$satty_tmp"
-        return 1
-    fi
-    mkdir -p "${BIN_DIR}"
-    install -m 0755 "$satty_bin" "${BIN_DIR}/satty"
-    rm -rf "$satty_tmp"
-
-    if ! check_err="$("${BIN_DIR}/satty" --version 2>&1)"; then
-        rm -f "${BIN_DIR}/satty"
-        [[ -n "$check_err" ]] && echo "[pinshot] satty 运行自检失败：${check_err}" >&2
-        return 1
-    fi
-}
-
-offer_optional_satty() {
-    if command -v satty >/dev/null 2>&1 || [[ -x "${BIN_DIR}/satty" ]]; then
-        return 0
-    fi
-    detect_pkg_mgr
-    local method="" arch
-    arch="$(uname -m)"
-    if pkg_exists_in_repo satty; then
-        method="pkg"
-    elif command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 && [[ "$arch" == "x86_64" || "$arch" == "aarch64" ]]; then
-        method="release"
-    fi
-
-    if [[ "$SKIP_DEPS" == false && -r /dev/tty && -w /dev/tty && -n "$method" ]]; then
-        local reply=""
-        printf '[pinshot] 可选组件 satty（截图/贴图标注）未安装，是否一并安装？[y/N] ' > /dev/tty
-        read -r reply < /dev/tty || reply="n"
-        if [[ "$reply" =~ ^[Yy]$ ]]; then
-            if [[ "$method" == "pkg" ]]; then
-                echo "[pinshot] 正在安装 satty..."
-                if request_elevate && install_pkgs_quiet satty; then
-                    echo "[pinshot] satty 安装完成"
-                else
-                    echo "[pinshot] satty 安装失败，可稍后手动执行：$(format_pkg_cmd satty)" >&2
-                fi
-            else
-                echo "[pinshot] 正在下载安装 satty 到 ${BIN_DIR}/satty..."
-                if install_satty_from_release; then
-                    echo "[pinshot] satty 安装完成：${BIN_DIR}/satty"
-                else
-                    echo "[pinshot] satty 安装失败，可前往 https://github.com/Satty-org/Satty/releases 手动安装" >&2
-                fi
-            fi
-        fi
-    else
-        echo "[pinshot] 可选组件：未安装 satty（标注功能，可按需安装：https://github.com/Satty-org/Satty/releases）"
-    fi
 }
 
 enable_gnome_extension() {
@@ -382,7 +296,6 @@ enable_gnome_extension() {
 post_install() {
     local deps_ok=true
     ensure_runtime_deps || deps_ok=false
-    offer_optional_satty
     command -v notify-send >/dev/null 2>&1 || echo "[pinshot] 可选组件：未安装 notify-send（桌面通知，可按需安装）"
 
     enable_gnome_extension

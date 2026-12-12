@@ -138,22 +138,240 @@
     padding: 0;
 }
 
-.pinshot-ocr-copy-pill {
+/* 内置无窗口标注工具条、二级属性条、防误触提示与无窗口 IME 候选面板 */
+.pinshot-toolbar-separator {
+    width: 1px;
+    margin: 4px 3px;
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.pinshot-action-button-active {
+    background-color: rgba(53, 132, 228, 0.78);
+    border-radius: 5px;
+}
+
+.pinshot-action-button-active:hover {
+    background-color: rgba(53, 132, 228, 0.92);
+}
+
+.pinshot-annotation-subbar {
     color: white;
+    background-color: rgba(27, 27, 33, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 10px;
+    padding: 4px 8px;
+    spacing: 6px;
+}
+
+.pinshot-annotation-swatch {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    border: 2px solid rgba(255, 255, 255, 0.28);
+}
+
+.pinshot-annotation-swatch:hover {
+    border-color: rgba(255, 255, 255, 0.85);
+}
+
+.pinshot-annotation-swatch-active {
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 2px rgba(53, 132, 228, 0.9);
+}
+
+.pinshot-annotation-icon-toggle {
+    padding: 4px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+}
+
+.pinshot-annotation-icon-toggle:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.pinshot-annotation-icon-toggle-active {
+    background-color: rgba(53, 132, 228, 0.82);
+    border-color: rgba(120, 174, 237, 0.9);
+}
+
+.pinshot-annotation-step-btn {
+    color: rgba(255, 255, 255, 0.9);
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 5px;
+    min-width: 22px;
+    padding: 1px 5px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.pinshot-annotation-step-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.pinshot-annotation-size-label {
+    color: rgba(255, 255, 255, 0.92);
+    font-size: 11px;
+    font-weight: 600;
+    min-width: 24px;
+    text-align: center;
+}
+
+.pinshot-color-wheel-button {
+    padding: 1px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.28);
+}
+
+.pinshot-color-wheel-button:hover {
+    border-color: rgba(255, 255, 255, 0.85);
+}
+
+.pinshot-color-wheel-button-active {
+    border: 1.5px solid #ffffff;
+    box-shadow: 0 0 0 2px rgba(53, 132, 228, 0.92);
+}
+
+.pinshot-color-popover {
+    color: white;
+    background-color: rgba(27, 27, 33, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 10px;
+    padding: 8px;
+    spacing: 8px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+}
+
+.pinshot-color-footer {
+    spacing: 6px;
+}
+
+.pinshot-color-preview-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.pinshot-color-hex {
+    color: rgba(255, 255, 255, 0.9);
+    font-family: monospace;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.pinshot-color-eyedropper-btn {
+    padding: 3px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.pinshot-color-eyedropper-btn:hover {
+    background-color: rgba(53, 132, 228, 0.72);
+    border-color: rgba(120, 174, 237, 0.9);
+}
+
+.pinshot-color-recent-box {
+    spacing: 4px;
+}
+
+.pinshot-color-recent-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.3);
+}
+
+.pinshot-color-recent-swatch:hover {
+    border-color: rgba(255, 255, 255, 0.9);
+}
+
+.pinshot-color-recent-swatch-active {
+    border-color: #ffffff;
+    box-shadow: 0 0 0 1.5px rgba(53, 132, 228, 0.92);
+}
+
+.pinshot-annotation-toast {
+    color: rgba(255, 255, 255, 0.98);
+    background-color: rgba(24, 24, 30, 0.94);
+    border: 1px solid rgba(255, 196, 61, 0.72);
+    border-radius: 8px;
+    padding: 5px 12px;
     font-size: 12px;
     font-weight: 600;
-    padding: 4px 12px;
-    border-radius: 999px;
-    background-color: rgba(34, 34, 42, 0.95);
-    border: 1px solid rgba(120, 174, 237, 0.72);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 
-.pinshot-ocr-copy-pill:hover {
+.pinshot-inline-text-entry {
+    background-color: rgba(20, 22, 28, 0.62);
+    border: 1.5px solid rgba(120, 174, 237, 0.92);
+    border-radius: 4px;
+    padding: 2px 4px;
+    min-width: 96px;
+    font-weight: 700;
+    caret-color: white;
+}
+
+.pinshot-ime-candidate-panel {
+    color: white;
+    background-color: rgba(27, 27, 33, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 8px;
+    padding: 5px 8px;
+    spacing: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+}
+
+.pinshot-ime-preedit-header {
+    color: #99c1f1;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.pinshot-ime-candidate-list {
+    spacing: 4px;
+}
+
+.pinshot-ime-candidate-item {
+    color: rgba(255, 255, 255, 0.92);
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-size: 13px;
+}
+
+.pinshot-ime-candidate-item:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.pinshot-ime-candidate-selected {
+    color: white;
     background-color: #3584e4;
-    border-color: #78aeed;
 }
 
-.pinshot-ocr-copy-pill:active {
-    background-color: #1c71d8;
+.pinshot-ime-pager {
+    spacing: 2px;
+    margin-left: 4px;
+}
+
+.pinshot-ime-pager-button {
+    color: rgba(255, 255, 255, 0.85);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 13px;
+}
+
+.pinshot-ime-aux-footer {
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 11px;
+}
+
+.pinshot-annotator-backdrop {
+    background-color: rgba(0, 0, 0, 0.56);
+}
+
+.pinshot-annotator-frame {
+    background-color: transparent;
+    border: 2px solid rgba(120, 174, 237, 0.88);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.52);
 }

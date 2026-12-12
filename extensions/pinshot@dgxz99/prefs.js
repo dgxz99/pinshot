@@ -98,7 +98,7 @@ export default class PinshotPreferences extends ExtensionPreferences {
 
         const selection = new Adw.PreferencesGroup({
             title: '框选内快捷键',
-            description: '只在截图选框内生效，可和全局键共用，例如 Ctrl+T。Enter 确认默认动作，Esc 取消。',
+            description: '只在截图选框内生效，可和全局键共用，例如 Ctrl+T。数字键 1–8 切换标注工具，滚轮调节粗细或字号，Enter 确认默认动作，Esc 取消。',
         });
         for (const {key, label} of SELECTION_ACTIONS) {
             selection.add(this._createShortcutRow(window, settings, {key, title: label}, true));
@@ -221,15 +221,13 @@ export default class PinshotPreferences extends ExtensionPreferences {
         const findConflict = local ? findSelectionConflict : findGlobalConflict;
         const row = new Adw.ActionRow({title: action.title, subtitle: action.description ?? ''});
         const label = new Gtk.ShortcutLabel({disabled_text: '未设置', valign: Gtk.Align.CENTER});
-        const sync = () => label.set_accelerator(settings.get_strv(action.key)[0] ?? '');
-        sync();
-        const changedId = settings.connect(`changed::${action.key}`, sync);
-        window.connect('close-request', () => {
-            settings.disconnect(changedId);
-            return false;
-        });
 
-        const edit = new Gtk.Button({label: '更改', valign: Gtk.Align.CENTER});
+        const edit = new Gtk.Button({
+            icon_name: 'document-edit-symbolic',
+            tooltip_text: '更改快捷键',
+            css_classes: ['flat'],
+            valign: Gtk.Align.CENTER,
+        });
         edit.connect('clicked', () => {
             if (local) {
                 this._chooseSelectionShortcut(window, settings, action);
@@ -237,9 +235,21 @@ export default class PinshotPreferences extends ExtensionPreferences {
                 this._recordShortcut(window, settings, action);
             }
         });
-        const clear = new Gtk.Button({label: '禁用', valign: Gtk.Align.CENTER});
+
+        const clear = new Gtk.Button({
+            icon_name: 'edit-clear-symbolic',
+            tooltip_text: '禁用快捷键',
+            css_classes: ['flat'],
+            valign: Gtk.Align.CENTER,
+        });
         clear.connect('clicked', () => settings.set_strv(action.key, []));
-        const reset = new Gtk.Button({label: '恢复默认', valign: Gtk.Align.CENTER});
+
+        const reset = new Gtk.Button({
+            icon_name: 'edit-undo-symbolic',
+            tooltip_text: '恢复默认快捷键',
+            css_classes: ['flat'],
+            valign: Gtk.Align.CENTER,
+        });
         reset.connect('clicked', () => {
             const defaults = settings.get_default_value(action.key).get_strv();
             for (const value of defaults) {
@@ -253,9 +263,28 @@ export default class PinshotPreferences extends ExtensionPreferences {
             }
             settings.reset(action.key);
         });
-        for (const widget of [label, edit, clear, reset]) {
-            row.add_suffix(widget);
-        }
+
+        const defaults = settings.get_default_value(action.key).get_strv();
+        const sync = () => {
+            const current = settings.get_strv(action.key);
+            label.set_accelerator(current[0] ?? '');
+            clear.sensitive = current.length > 0;
+            reset.sensitive = current.length !== defaults.length ||
+                current.some((val, idx) => val !== defaults[idx]);
+        };
+        sync();
+        const changedId = settings.connect(`changed::${action.key}`, sync);
+        window.connect('close-request', () => {
+            settings.disconnect(changedId);
+            return false;
+        });
+
+        const actionsBox = new Gtk.Box({spacing: 2, valign: Gtk.Align.CENTER});
+        actionsBox.append(edit);
+        actionsBox.append(clear);
+        actionsBox.append(reset);
+        row.add_suffix(label);
+        row.add_suffix(actionsBox);
         return row;
     }
 
@@ -343,7 +372,7 @@ export default class PinshotPreferences extends ExtensionPreferences {
             ['调整大小／不透明度', '滚轮／Ctrl + 滚轮'],
             ['收起／展开迷你态', 'Shift + R'],
             ['复制图片或选中文字／全选文字', 'Ctrl + C／Ctrl + A'],
-            ['Satty 标注／点击穿透／原尺寸', 'E／T／0'],
+            ['内置标注／点击穿透／原尺寸', 'E／T／0'],
         ]) {
             group.add(new Adw.ActionRow({title, subtitle}));
         }

@@ -4,10 +4,12 @@ use std::fs;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use pinshot_core::annotate;
 #[cfg(feature = "longshot")]
 use pinshot_core::capture::ScrollAxis;
-use pinshot_core::capture::{self, CapturedImage, ScreenshotAction, ScreenshotSelection};
+use pinshot_core::capture::{
+    self, CapturedImage, EditImageMode, EditImageOptions, EditedImage, ScreenshotAction,
+    ScreenshotSelection,
+};
 use pinshot_core::clipboard::{self, ClipboardContent};
 use pinshot_core::ocr::{self, OCR_SCHEMA_VERSION, OcrPinResponse};
 use pinshot_core::protocol::PinKind;
@@ -38,7 +40,7 @@ enum Commands {
     CaptureFullscreen,
     /// 区域截屏，默认贴图
     CapturePin,
-    /// 区域截屏并在 Satty 标注，完成后原位贴图并复制图片
+    /// 区域截屏并预激活内置标注工具，回车默认原位贴图并复制图片
     CaptureEdit,
     /// 框选并滚动拼接，完成时可复制、保存、贴图或标注
     #[cfg(feature = "longshot")]
@@ -135,8 +137,8 @@ enum InternalCommands {
     CopyText { id: String },
     /// 将指定贴图 100% 原图保存到用户配置的 save_dir
     SaveImage { id: String },
-    /// 调用 satty 对指定贴图进行标注回流
-    EditSatty { id: String },
+    /// 调用 GNOME Shell 内置无窗口画布对指定贴图进行标注回流
+    EditPin { id: String },
     /// 将贴图在历史索引中标记为已关闭
     MarkClosed { id: String },
     /// 输出前端渲染所需的 `[pin]` 配置 JSON
@@ -279,11 +281,17 @@ fn deliver_capture(
     kind: PinKind,
 ) -> Result<()> {
     match captured.action {
-        ScreenshotAction::Copy => Ok(clipboard::copy_png_bytes(
-            frontend,
-            &captured.png_bytes,
-            captured.source_scale,
-        )?),
+        ScreenshotAction::Copy => {
+            let cfg = Config::load_or_init()?;
+            let output = frontend.screenshot_settings()?;
+            clipboard::copy_png_bytes(frontend, &captured.png_bytes, captured.source_scale)?;
+            let message = if kind == PinKind::Longshot {
+                "已复制长截图到剪贴板"
+            } else {
+                "已复制截图到剪贴板"
+            };
+            finish_screenshot(&cfg, &output, &captured.png_bytes, message)
+        }
         ScreenshotAction::Pin => pin_screenshot(frontend, captured, kind),
         ScreenshotAction::Edit => edit_screenshot(frontend, captured, kind),
         ScreenshotAction::Save => save_screenshot(
@@ -352,24 +360,31 @@ fn save_screenshot(frontend: &FrontendClient, cfg: &Config, png: impl std::io::R
     Ok(())
 }
 
-fn deliver_edited_capture_with<E, P>(
+fn deliver_edited_capture_with<E, D>(
     captured: CapturedImage,
     kind: PinKind,
     run_edit: E,
-    deliver_pin: P,
+    deliver: D,
 ) -> Result<()>
 where
-    E: FnOnce(&[u8]) -> Result<Option<Vec<u8>>>,
-    P: FnOnce(CapturedImage, PinKind) -> Result<()>,
+    E: FnOnce(&[u8]) -> Result<Option<EditedImage>>,
+    D: FnOnce(CapturedImage, PinKind) -> Result<()>,
 {
     if let Some(edited) = run_edit(&captured.png_bytes)? {
+        let action = match edited.action.as_str() {
+            "copy" => ScreenshotAction::Copy,
+            "pin" => ScreenshotAction::Pin,
+            "save" => ScreenshotAction::Save,
+            other => anyhow::bail!("内置标注返回无效的交付动作：{other}"),
+        };
         let annotated = CapturedImage {
-            action: ScreenshotAction::Pin,
-            png_bytes: edited,
+            action,
+            png_bytes: edited.png_bytes,
             source_scale: captured.source_scale,
             initial_position: captured.initial_position,
+            anchor_rect: captured.anchor_rect,
         };
-        deliver_pin(annotated, kind)?;
+        deliver(annotated, kind)?;
     }
     Ok(())
 }
@@ -379,13 +394,23 @@ fn edit_screenshot(
     captured: CapturedImage,
     kind: PinKind,
 ) -> Result<()> {
+    let source_scale = captured.source_scale;
+    let anchor_rect = captured.anchor_rect.map(|(x, y, w, h)| [x, y, w, h]);
     deliver_edited_capture_with(
         captured,
         kind,
-        |png| Ok(annotate::edit_png(png)?),
-        |annotated, pin_kind| {
-            pin_screenshot_with_message(frontend, annotated, pin_kind, "已完成标注并贴图")
+        |png| {
+            let options = EditImageOptions {
+                mode: EditImageMode::Longshot,
+                pin_id: None,
+                source_scale,
+                anchor_rect,
+            };
+            Ok(capture::edit_png_bytes_via_frontend(
+                frontend, png, &options,
+            )?)
         },
+        |annotated, pin_kind| deliver_capture(frontend, annotated, pin_kind),
     )
 }
 
@@ -445,7 +470,7 @@ fn longshot(
     axis: ScrollAxis,
 ) -> Result<()> {
     let frontend = FrontendClient::connect()?;
-    let Some((recording, action)) =
+    let Some((recording, action, stage_region)) =
         pinshot_core::longshot::record_desktop(choose_screen, initial_region, axis)?
     else {
         return Ok(());
@@ -454,7 +479,8 @@ fn longshot(
         action,
         png_bytes: recording.png_bytes()?,
         source_scale: recording.source_scale,
-        initial_position: None,
+        initial_position: Some((stage_region.0, stage_region.1)),
+        anchor_rect: Some(stage_region),
     };
     drop(recording);
     deliver_capture(&frontend, captured, PinKind::Longshot)
@@ -484,18 +510,17 @@ fn finish_screenshot(
 fn apply_existing_pin_edit_with<E, U, C>(
     store: &PinStore,
     id: &str,
-    source: &[u8],
     cache_cfg: &pinshot_core::config::CacheConfig,
     run_edit: E,
     update_frontend: U,
     copy_clipboard: C,
 ) -> Result<()>
 where
-    E: FnOnce(&[u8]) -> Result<Option<Vec<u8>>>,
+    E: FnOnce() -> Result<Option<Vec<u8>>>,
     U: FnOnce(&pinshot_core::protocol::PinPayload) -> Result<bool>,
     C: FnOnce(&[u8], f64) -> Result<()>,
 {
-    if let Some(edited) = run_edit(source)? {
+    if let Some(edited) = run_edit()? {
         let updated = store.replace_entry_image(id, &edited, cache_cfg)?;
         anyhow::ensure!(
             update_frontend(&updated.to_payload())?,
@@ -512,20 +537,24 @@ fn edit_existing_pin(id: &str) -> Result<()> {
     let record = store
         .get(id)?
         .with_context(|| format!("未找到贴图: {id}"))?;
-    let source = fs::read(&record.image_path)
-        .with_context(|| format!("读取原图失败: {}", record.image_path.display()))?;
     let frontend = FrontendClient::connect()?;
-    anyhow::ensure!(
-        frontend.set_pin_temporary_hidden(id, true)?,
-        "无法隐藏贴图: {id}"
-    );
+    let options = EditImageOptions {
+        mode: EditImageMode::Pin,
+        pin_id: Some(id),
+        source_scale: record.source_scale,
+        anchor_rect: None,
+    };
 
-    let edit_result = apply_existing_pin_edit_with(
+    apply_existing_pin_edit_with(
         &store,
         id,
-        &source,
         &config.cache,
-        |png| Ok(annotate::edit_png(png)?),
+        || {
+            Ok(
+                capture::edit_image_via_frontend(&frontend, &record.image_path, &options)?
+                    .map(|edited| edited.png_bytes),
+            )
+        },
         |payload| Ok(frontend.update_pin(id, payload)?),
         |edited, scale| {
             if let Err(error) = clipboard::copy_png_bytes(&frontend, edited, scale) {
@@ -533,17 +562,7 @@ fn edit_existing_pin(id: &str) -> Result<()> {
             }
             Ok(())
         },
-    );
-    let restore_result = match frontend.set_pin_temporary_hidden(id, false) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(anyhow::anyhow!("无法恢复贴图显示: {id}")),
-        Err(err) => Err(err.into()),
-    };
-    match (edit_result, restore_result) {
-        (Err(edit), Err(restore)) => Err(edit.context(format!("恢复贴图显示也失败: {restore:#}"))),
-        (Err(err), _) | (_, Err(err)) => Err(err),
-        (Ok(()), Ok(())) => Ok(()),
-    }
+    )
 }
 
 fn cmd_pin_clipboard() -> Result<()> {
@@ -798,7 +817,7 @@ fn handle_internal(action: InternalCommands) -> Result<()> {
                 .with_context(|| format!("读取原图失败: {}", record.image_path.display()))?;
             save_screenshot(&FrontendClient::connect()?, &cfg, image)
         }
-        InternalCommands::EditSatty { id } => edit_existing_pin(&id).inspect_err(|error| {
+        InternalCommands::EditPin { id } => edit_existing_pin(&id).inspect_err(|error| {
             notify::warn("Pinshot 标注失败", &format!("{error:#}"));
         }),
         InternalCommands::MarkClosed { id } => {
@@ -999,41 +1018,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn edited_capture_delivers_pin_preserving_position_scale_and_kind() {
-        let captured = CapturedImage {
-            action: ScreenshotAction::Edit,
-            png_bytes: vec![1, 2, 3],
-            source_scale: 1.25,
-            initial_position: Some((100, 200)),
-        };
-        let mut delivered = None;
-        deliver_edited_capture_with(
-            captured,
-            PinKind::Screenshot,
-            |src| {
-                assert_eq!(src, &[1, 2, 3]);
-                Ok(Some(vec![9, 8, 7]))
-            },
-            |annotated, kind| {
-                delivered = Some((annotated, kind));
-                Ok(())
-            },
-        )
-        .unwrap();
+    fn edited_capture_delivers_exact_action_preserving_position_scale_and_kind() {
+        for (wire, expected) in [
+            ("copy", ScreenshotAction::Copy),
+            ("pin", ScreenshotAction::Pin),
+            ("save", ScreenshotAction::Save),
+        ] {
+            let captured = CapturedImage {
+                action: ScreenshotAction::Edit,
+                png_bytes: vec![1, 2, 3],
+                source_scale: 1.25,
+                initial_position: Some((100, 200)),
+                anchor_rect: Some((100, 200, 500, 600)),
+            };
+            let mut delivered = None;
+            deliver_edited_capture_with(
+                captured,
+                PinKind::Longshot,
+                |src| {
+                    assert_eq!(src, &[1, 2, 3]);
+                    Ok(Some(EditedImage {
+                        action: wire.to_string(),
+                        png_bytes: vec![9, 8, 7],
+                    }))
+                },
+                |annotated, kind| {
+                    delivered = Some((annotated, kind));
+                    Ok(())
+                },
+            )
+            .unwrap();
 
-        let (annotated, kind) = delivered.expect("标注完成后应直接贴图交付");
-        assert_eq!(annotated.action, ScreenshotAction::Pin);
-        assert_eq!(annotated.png_bytes, vec![9, 8, 7]);
-        assert_eq!(annotated.source_scale, 1.25);
-        assert_eq!(annotated.initial_position, Some((100, 200)));
-        assert_eq!(kind, PinKind::Screenshot);
+            let (annotated, kind) = delivered.expect("标注完成后应按返回动作精确交付");
+            assert_eq!(annotated.action, expected);
+            assert_eq!(annotated.png_bytes, vec![9, 8, 7]);
+            assert_eq!(annotated.source_scale, 1.25);
+            assert_eq!(annotated.initial_position, Some((100, 200)));
+            assert_eq!(annotated.anchor_rect, Some((100, 200, 500, 600)));
+            assert_eq!(kind, PinKind::Longshot);
+        }
 
-        // 取消标注时不产生贴图交付
+        // 取消标注时不产生交付
         let cancelled = CapturedImage {
             action: ScreenshotAction::Edit,
             png_bytes: vec![1, 2, 3],
             source_scale: 1.25,
             initial_position: Some((10, 20)),
+            anchor_rect: Some((10, 20, 300, 400)),
         };
         let mut called = false;
         deliver_edited_capture_with(
@@ -1088,9 +1119,8 @@ mod tests {
         apply_existing_pin_edit_with(
             &store,
             &record.id,
-            PNG_A,
             &cache_cfg,
-            |_| Ok(None),
+            || Ok(None),
             |_| {
                 updated_on_cancel = true;
                 Ok(true)
@@ -1111,12 +1141,8 @@ mod tests {
         apply_existing_pin_edit_with(
             &store,
             &record.id,
-            PNG_A,
             &cache_cfg,
-            |src| {
-                assert_eq!(src, PNG_A);
-                Ok(Some(PNG_B.to_vec()))
-            },
+            || Ok(Some(PNG_B.to_vec())),
             |payload| {
                 pushed_payload = Some(payload.clone());
                 Ok(true)

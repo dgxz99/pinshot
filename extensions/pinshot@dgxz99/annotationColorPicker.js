@@ -207,12 +207,15 @@ export class AnnotationColorPicker {
         if (!this._open || !this._popover || !this._popover.visible || !subbarRect || !monitor) {
             return;
         }
-        const [, pw] = this._popover.get_preferred_width(-1);
-        const [, ph] = this._popover.get_preferred_height(pw);
+        // 由父层按实时自然尺寸分配，确保最近自定义色增减时弹层随内容自适应
+        this._popover.ensure_style();
+        const [, rawW] = this._popover.get_preferred_width(-1);
+        const [, rawH] = this._popover.get_preferred_height(rawW);
+        const pw = Math.ceil(rawW);
+        const ph = Math.ceil(rawH);
         const [px, py] = colorPopoverPosition(subbarRect, [pw, ph], monitor);
         const [ox, oy] = areaOffset;
         this._popover.set_position(px - ox, py - oy);
-        this._popover.set_size(pw, ph);
         this._parentLayer?.set_child_above_sibling(this._popover, null);
     }
 
@@ -228,13 +231,18 @@ export class AnnotationColorPicker {
             this._hsv.s = nextHsv.s;
             this._hsv.v = nextHsv.v;
         }
+        let recentUpdated = false;
         if (Array.isArray(recentColors)) {
             this._recentColors = recentColors;
             this._rebuildRecentSwatches();
+            recentUpdated = true;
         }
         this._syncReadout();
         this._svArea?.queue_repaint();
         this._hueArea?.queue_repaint();
+        if (recentUpdated && this._open && this._popover?.visible) {
+            this.reposition(this._lastSubbarRect, this._lastMonitor, this._areaOffset);
+        }
     }
 
     close({notify = false} = {}) {

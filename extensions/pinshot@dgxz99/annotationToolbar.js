@@ -632,13 +632,16 @@ export class AnnotationToolbarController {
         if (!this._subbar || !this._subbar.visible || !this._lastSelectionRect || !this._lastToolbarRect || !this._lastMonitor) {
             return;
         }
-        const [, sw] = this._subbar.get_preferred_width(-1);
-        const [, sh] = this._subbar.get_preferred_height(sw);
+        // 由父层按子项实时自然尺寸分配，确保切换不同工具项时容器随内容自适应伸缩
+        this._subbar.ensure_style();
+        const [, rawW] = this._subbar.get_preferred_width(-1);
+        const [, rawH] = this._subbar.get_preferred_height(rawW);
+        const sw = Math.ceil(rawW);
+        const sh = Math.ceil(rawH);
         const [sx, sy] = secondaryBarPosition(this._lastSelectionRect, this._lastToolbarRect, [sw, sh], this._lastMonitor);
         const [ox, oy] = this._areaOffset;
         this._lastSubbarRect = [sx, sy, sw, sh];
         this._subbar.set_position(sx - ox, sy - oy);
-        this._subbar.set_size(sw, sh);
         this._parentLayer.set_child_above_sibling(this._subbar, null);
         if (this._colorPicker?.isOpen) {
             this._colorPicker.reposition(this._lastSubbarRect, this._lastMonitor, this._areaOffset);
